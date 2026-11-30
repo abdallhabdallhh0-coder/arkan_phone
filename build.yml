@@ -1,0 +1,318 @@
+name: build-apk
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build.yml'
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+      - name: Generate project
+        run: |
+          mkdir -p phone/$(dirname settings.gradle)
+          cat > phone/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "ArkanPhone"
+          include ':app'
+          EOF
+          mkdir -p phone/$(dirname build.gradle)
+          cat > phone/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.2.2' apply false }
+          EOF
+          mkdir -p phone/$(dirname gradle.properties)
+          cat > phone/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+          mkdir -p phone/$(dirname app/build.gradle)
+          cat > phone/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.arkan.phone'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.arkan.phone"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          mkdir -p phone/$(dirname app/src/main/AndroidManifest.xml)
+          cat > phone/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+              </queries>
+              <application android:label="Arkan" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".ArkanService" android:exported="true" android:label="Arkan"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/xml/accessibility.xml)
+          cat > phone/app/src/main/res/xml/accessibility.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault|flagReportViewIds"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100"
+              android:description="@string/a11y_desc"/>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/values/strings.xml)
+          cat > phone/app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="a11y_desc">Lets Arkan open apps, tap and type when you ask it to.</string>
+          </resources>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/java/com/arkan/phone/ArkanService.java)
+          cat > phone/app/src/main/java/com/arkan/phone/ArkanService.java <<'EOF'
+          package com.arkan.phone;
+          
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.Bundle;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import java.util.List;
+          
+          public class ArkanService extends AccessibilityService {
+              static ArkanService I;
+          
+              @Override protected void onServiceConnected() { I = this; }
+              @Override public boolean onUnbind(android.content.Intent i) { I = null; return super.onUnbind(i); }
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+          
+              static boolean act(int a) { return I != null && I.performGlobalAction(a); }
+          
+              static String read() {
+                  if (I == null) return "";
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return "";
+                  StringBuilder sb = new StringBuilder();
+                  walk(r, sb, 0);
+                  return sb.toString();
+              }
+          
+              static void walk(AccessibilityNodeInfo n, StringBuilder sb, int d) {
+                  if (n == null || sb.length() > 6000) return;
+                  CharSequence t = n.getText();
+                  CharSequence c = n.getContentDescription();
+                  if (t != null && t.length() > 0) sb.append(t).append('\n');
+                  else if (c != null && c.length() > 0) sb.append(c).append('\n');
+                  for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), sb, d + 1);
+              }
+          
+              static boolean click(String text) {
+                  if (I == null) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return false;
+                  List<AccessibilityNodeInfo> l = r.findAccessibilityNodeInfosByText(text);
+                  for (AccessibilityNodeInfo n : l) {
+                      AccessibilityNodeInfo p = n;
+                      while (p != null && !p.isClickable()) p = p.getParent();
+                      if (p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                  }
+                  return false;
+              }
+          
+              static boolean type(String text) {
+                  if (I == null) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return false;
+                  AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (f == null) return false;
+                  Bundle b = new Bundle();
+                  b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                  return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+              }
+          
+              static boolean scroll(boolean down) {
+                  if (I == null) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  return r != null && scrollIn(r, down);
+              }
+          
+              static boolean scrollIn(AccessibilityNodeInfo n, boolean down) {
+                  if (n == null) return false;
+                  if (n.isScrollable()) {
+                      return n.performAction(down ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                  }
+                  for (int i = 0; i < n.getChildCount(); i++) if (scrollIn(n.getChild(i), down)) return true;
+                  return false;
+              }
+          }
+          EOF
+          mkdir -p phone/$(dirname app/src/main/java/com/arkan/phone/Bridge.java)
+          cat > phone/app/src/main/java/com/arkan/phone/Bridge.java <<'EOF'
+          package com.arkan.phone;
+          
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.net.Uri;
+          import android.provider.Settings;
+          import android.webkit.JavascriptInterface;
+          import java.net.URLEncoder;
+          import java.util.List;
+          
+          public class Bridge {
+              final Context c;
+              Bridge(Context c) { this.c = c.getApplicationContext(); }
+          
+              void go(Intent i) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); c.startActivity(i); }
+          
+              @JavascriptInterface public String status() { return ArkanService.I != null ? "on" : "off"; }
+          
+              @JavascriptInterface public void openAccessibilitySettings() { go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+          
+              @JavascriptInterface public String openApp(String name) {
+                  try {
+                      PackageManager pm = c.getPackageManager();
+                      Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                      List<ResolveInfo> l = pm.queryIntentActivities(q, 0);
+                      String w = name.toLowerCase().trim();
+                      for (ResolveInfo r : l) {
+                          String label = String.valueOf(r.loadLabel(pm)).toLowerCase();
+                          String pkg = r.activityInfo.packageName.toLowerCase();
+                          if (label.equals(w) || pkg.equals(w) || label.contains(w)) {
+                              Intent i = pm.getLaunchIntentForPackage(r.activityInfo.packageName);
+                              if (i != null) { go(i); return "ok:" + label; }
+                          }
+                      }
+                  } catch (Exception e) { return "error:" + e.getMessage(); }
+                  return "notfound";
+              }
+          
+              @JavascriptInterface public String listApps() {
+                  PackageManager pm = c.getPackageManager();
+                  Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  StringBuilder sb = new StringBuilder();
+                  for (ResolveInfo r : pm.queryIntentActivities(q, 0)) sb.append(r.loadLabel(pm)).append('\n');
+                  return sb.toString();
+              }
+          
+              @JavascriptInterface public void dial(String n) { go(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + n))); }
+              @JavascriptInterface public void sms(String n, String t) {
+                  Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + n)); i.putExtra("sms_body", t); go(i);
+              }
+              @JavascriptInterface public void whatsapp(String n, String t) {
+                  try { go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + n.replaceAll("[^0-9]", "") + "?text=" + URLEncoder.encode(t, "UTF-8")))); } catch (Exception e) {}
+              }
+              @JavascriptInterface public void openUrl(String u) { go(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); }
+              @JavascriptInterface public void alarm(int h, int m, String msg) {
+                  Intent i = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM);
+                  i.putExtra(android.provider.AlarmClock.EXTRA_HOUR, h);
+                  i.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, m);
+                  i.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, msg);
+                  go(i);
+              }
+          
+              @JavascriptInterface public boolean home() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_HOME); }
+              @JavascriptInterface public boolean back() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK); }
+              @JavascriptInterface public boolean recents() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_RECENTS); }
+              @JavascriptInterface public boolean notifications() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS); }
+              @JavascriptInterface public boolean clickText(String t) { return ArkanService.click(t); }
+              @JavascriptInterface public boolean typeText(String t) { return ArkanService.type(t); }
+              @JavascriptInterface public boolean scroll(boolean down) { return ArkanService.scroll(down); }
+              @JavascriptInterface public String readScreen() { return ArkanService.read(); }
+          }
+          EOF
+          mkdir -p phone/$(dirname app/src/main/java/com/arkan/phone/MainActivity.java)
+          cat > phone/app/src/main/java/com/arkan/phone/MainActivity.java <<'EOF'
+          package com.arkan.phone;
+          
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          
+          public class MainActivity extends Activity {
+              WebView w;
+              ValueCallback<Uri[]> cb;
+          
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  w = new WebView(this);
+                  setContentView(w);
+                  WebSettings s = w.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  w.setWebViewClient(new WebViewClient());
+                  w.setWebChromeClient(new WebChromeClient() {
+                      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> f, FileChooserParams p) {
+                          if (cb != null) cb.onReceiveValue(null);
+                          cb = f;
+                          try { startActivityForResult(p.createIntent(), 7); } catch (Exception e) { cb = null; return false; }
+                          return true;
+                      }
+                  });
+                  w.addJavascriptInterface(new Bridge(this), "ArkanPhone");
+                  w.loadUrl("https://arkanai.vercel.app");
+              }
+          
+              @Override protected void onActivityResult(int rq, int rs, Intent d) {
+                  if (rq == 7 && cb != null) {
+                      cb.onReceiveValue(rs == RESULT_OK && d != null ? android.webkit.WebChromeClient.FileChooserParams.parseResult(rs, d) : null);
+                      cb = null;
+                  }
+              }
+          
+              @Override public void onBackPressed() {
+                  if (w.canGoBack()) w.goBack(); else super.onBackPressed();
+              }
+          }
+          EOF
+      - name: Build
+        working-directory: phone
+        run: gradle assembleDebug --no-daemon
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Arkan APK ${{ github.run_number }}
+          files: phone/app/build/outputs/apk/debug/app-debug.apk
