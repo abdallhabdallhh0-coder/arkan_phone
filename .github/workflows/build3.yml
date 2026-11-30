@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 13
-                  versionName "2.3"
+                  versionCode 14
+                  versionName "2.4"
               }
               signingConfigs {
                   debug {
@@ -653,6 +653,10 @@ jobs:
               volatile int vGen = 0;
               volatile MediaPlayer mp = null;
               String convId;
+              volatile JSONObject pendingCmd = null;
+              volatile String pendingDesc = "";
+              volatile long pendingAt = 0;
+              volatile boolean gotResult = false;
               final Handler ui = new Handler(Looper.getMainLooper());
 
               @Override public IBinder onBind(Intent i) { return null; }
@@ -760,6 +764,7 @@ jobs:
                               if (e.getAction() == MotionEvent.ACTION_DOWN) { t0 = System.currentTimeMillis(); return true; }
                               if (e.getAction() == MotionEvent.ACTION_UP) {
                                   long dt = System.currentTimeMillis() - t0;
+                                  if (pendingCmd != null) { takePending(); return true; }
                                   if (dt > 700) { looping = false; stopSelf(); } else toggleLoop();
                                   return true;
                               }
@@ -817,7 +822,10 @@ jobs:
                       if (busy) { toast("استنى شوية"); return; }
                       if (!looping) stopVoice();
                       if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); return; }
-                      if (sr == null) {
+                      try { if (sr != null) sr.destroy(); } catch (Exception e) {}
+                      sr = null;
+                      gotResult = false;
+                      {
                           sr = SpeechRecognizer.createSpeechRecognizer(this);
                           sr.setRecognitionListener(new RecognitionListener() {
                               public void onReadyForSpeech(Bundle b) {}
@@ -837,11 +845,13 @@ jobs:
                                   listeningNow = false;
                                   paint(false);
                                   if (e == 9 || e == 13) { looping = false; toast("الميك مش مسموح"); return; }
+                                  if (gotResult || e == 5) { gotResult = false; if (looping) maybeRestart(); return; }
                                   if (looping) { maybeRestart(); return; }
                                   String m = e == 7 ? "مسمعتش حاجة" : e == 6 ? "مفيش صوت" : ("مشكلة في الميك (" + e + ")");
                                   toast(m);
                               }
                               public void onResults(Bundle b) {
+                                  gotResult = true;
                                   listeningNow = false;
                                   paint(false);
                                   String t = "";
@@ -918,6 +928,7 @@ jobs:
 
               void ask(final String text) {
                   busy = true;
+                  pendingCmd = null; pendingDesc = ""; setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
                   stopVoice();
                   new Thread(new Runnable() { public void run() {
                       try {
@@ -1002,8 +1013,9 @@ jobs:
                       Matcher m = TAG.matcher(acc);
                       if (from > 0 && from <= acc.length()) m.region(from, acc.length());
                       while (m.find()) {
-                          try { exec(new JSONObject(m.group(1))); } catch (Exception e) {}
+                          try { run(new JSONObject(m.group(1))); } catch (Exception e) {}
                           pos = m.end();
+                          if (pendingCmd != null) break;
                           try { Thread.sleep(400); } catch (Exception e) {}
                       }
                   } catch (Exception e) {}
@@ -1029,6 +1041,52 @@ jobs:
                           }
                       }
                   } catch (Exception e) {}
+              }
+
+              static final java.util.HashSet<String> RISKY = new java.util.HashSet<String>(
+                      java.util.Arrays.asList("sms", "whatsapp", "type", "click"));
+
+              String describe(JSONObject c) {
+                  String a = c.optString("a");
+                  if (a.equals("sms")) return "\u064a\u0628\u0639\u062a \u0631\u0633\u0627\u0644\u0629 \u0644\u0640 " + c.optString("v");
+                  if (a.equals("whatsapp")) return "\u064a\u0628\u0639\u062a \u0648\u0627\u062a\u0633\u0627\u0628 \u0644\u0640 " + c.optString("v");
+                  if (a.equals("type")) return "\u064a\u0643\u062a\u0628: " + c.optString("v");
+                  if (a.equals("click")) return "\u064a\u062f\u0648\u0633 \u0639\u0644\u0649: " + c.optString("v");
+                  return a;
+              }
+
+              void setBubbleText(final String t) {
+                  ui.post(new Runnable() { public void run() { try { if (bubble != null) bubble.setText(t); } catch (Exception e) {} } });
+              }
+
+              void run(JSONObject c) {
+                  String a = c.optString("a");
+                  if (a.length() == 0) return;
+                  if (!RISKY.contains(a)) { exec(c); return; }
+                  pendingCmd = c;
+                  pendingAt = System.currentTimeMillis();
+                  pendingDesc = describe(c);
+                  setBubbleText("\u25c6 \u0645\u0648\u0627\u0641\u0642\u061f");
+                  toast(pendingDesc + " \u2014 \u062f\u0648\u0633 \u0639\u0644\u0649 \u0627\u0644\u062f\u0627\u064a\u0631\u0629 \u0639\u0634\u0627\u0646 \u0645\u0648\u0627\u0641\u0642");
+                  ui.postDelayed(new Runnable() { public void run() {
+                      try {
+                          if (pendingCmd != null && System.currentTimeMillis() - pendingAt >= 11000) {
+                              pendingCmd = null; pendingDesc = "";
+                              setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
+                              toast("\u0627\u062a\u0644\u063a\u0649");
+                          }
+                      } catch (Exception e) {}
+                  } }, 12000);
+              }
+
+              void takePending() {
+                  final JSONObject c = pendingCmd;
+                  final long at = pendingAt;
+                  pendingCmd = null; pendingDesc = "";
+                  setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
+                  if (c == null) return;
+                  if (System.currentTimeMillis() - at > 12000) { toast("\u0627\u062a\u0644\u063a\u0649"); return; }
+                  new Thread(new Runnable() { public void run() { try { exec(c); } catch (Exception e) {} } }).start();
               }
 
               void exec(JSONObject c) {
@@ -1827,7 +1885,7 @@ jobs:
               } catch (e) { return null; }
             }
 
-            var NEEDS_OK = { click: 1, type: 1 };
+            var NEEDS_OK = { click: 1, type: 1, sms: 1, whatsapp: 1 };
 
             function pump() {
               try {
