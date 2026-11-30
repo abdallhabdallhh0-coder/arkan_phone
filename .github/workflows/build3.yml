@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 8
-                  versionName "1.8"
+                  versionCode 9
+                  versionName "1.9"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -1603,7 +1603,7 @@ jobs:
           public class GeminiSpeech {
               static final String BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
               static final String MODEL = "gemini-3.8-flash-tts";
-              static final String STYLE = "Say in casual Egyptian Arabic, warm and friendly, natural conversational pace, like a close friend talking. Do not read this instruction aloud: ";
+              static final String STYLE = "";
               public static volatile boolean lastAuthError = false;
 
               public static byte[] speak(String text, String key) {
