@@ -46,8 +46,19 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 9
-                  versionName "1.9"
+                  versionCode 11
+                  versionName "2.1"
+              }
+              signingConfigs {
+                  debug {
+                      storeFile file('../ark.jks')
+                      storePassword 'android'
+                      keyAlias 'androiddebugkey'
+                      keyPassword 'android'
+                  }
+              }
+              buildTypes {
+                  debug { signingConfig signingConfigs.debug }
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -560,6 +571,7 @@ jobs:
               }
           }
           EOF
+          echo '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' | base64 -d > phone/ark.jks
           mkdir -p phone/app/src/main/java/com/arkan/phone
           cat > phone/app/src/main/java/com/arkan/phone/BubbleService.java <<'EOF'
           package com.arkan.phone;
@@ -1144,8 +1156,11 @@ jobs:
                       try { a = GeminiSpeech.speak(text, key); } catch (Exception e) { a = null; }
                       if (a != null && a.length > 1000) {
                           if (playAudio(a, ".wav")) return true;
-                      } else if (GeminiSpeech.lastAuthError) {
-                          try { getSharedPreferences("ark", 0).edit().remove("gemkey").apply(); } catch (Exception e) {}
+                      } else {
+                          try { toast("Gemini: " + GeminiSpeech.lastError); } catch (Exception e) {}
+                          if (GeminiSpeech.lastAuthError) {
+                              try { getSharedPreferences("ark", 0).edit().remove("gemkey").apply(); } catch (Exception e) {}
+                          }
                       }
                   }
                   try {
@@ -1602,9 +1617,10 @@ jobs:
 
           public class GeminiSpeech {
               static final String BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
-              static final String MODEL = "gemini-3.8-flash-tts";
+              static final String[] MODELS = {"gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"};
               static final String STYLE = "";
               public static volatile boolean lastAuthError = false;
+              public static volatile String lastError = "";
 
               public static byte[] speak(String text, String key) {
                   return speak(text, key, "Leda");
@@ -1612,7 +1628,18 @@ jobs:
 
               public static byte[] speak(String text, String key, String voice) {
                   lastAuthError = false;
+                  lastError = "";
                   if (key == null || key.trim().length() == 0) return null;
+                  for (int mi = 0; mi < MODELS.length; mi++) {
+                      byte[] r = once(text, key, voice, MODELS[mi]);
+                      if (r != null) return r;
+                      if (lastAuthError) return null;
+                      if (lastError.startsWith("http 4") && !lastError.equals("http 404")) return null;
+                  }
+                  return null;
+              }
+
+              static byte[] once(String text, String key, String voice, String model) {
                   try {
                       JSONObject voiceCfg = new JSONObject().put("prebuiltVoiceConfig",
                               new JSONObject().put("voiceName", voice));
@@ -1625,10 +1652,10 @@ jobs:
                                       new JSONObject().put("parts", new JSONArray().put(part))))
                               .put("generationConfig", gen);
 
-                      HttpURLConnection c = (HttpURLConnection) new URL(BASE + MODEL + ":generateContent").openConnection();
+                      HttpURLConnection c = (HttpURLConnection) new URL(BASE + model + ":generateContent").openConnection();
                       c.setRequestMethod("POST");
-                      c.setConnectTimeout(15000);
-                      c.setReadTimeout(90000);
+                      c.setConnectTimeout(8000);
+                      c.setReadTimeout(40000);
                       c.setRequestProperty("Content-Type", "application/json");
                       c.setRequestProperty("x-goog-api-key", key.trim());
                       c.setDoOutput(true);
@@ -1637,8 +1664,8 @@ jobs:
                       o.flush();
                       o.close();
                       int code = c.getResponseCode();
-                      if (code == 400 || code == 401 || code == 403) { lastAuthError = true; return null; }
-                      if (code >= 400) return null;
+                      if (code == 400 || code == 401 || code == 403) { lastAuthError = true; lastError = "http " + code; return null; }
+                      if (code >= 400) { lastError = "http " + code; return null; }
 
                       ByteArrayOutputStream bo = new ByteArrayOutputStream();
                       InputStream is = c.getInputStream();
@@ -1649,11 +1676,11 @@ jobs:
 
                       JSONObject r = new JSONObject(bo.toString("UTF-8"));
                       JSONArray cand = r.optJSONArray("candidates");
-                      if (cand == null || cand.length() == 0) return null;
+                      if (cand == null || cand.length() == 0) { lastError = "no-candidates"; return null; }
                       JSONObject content = cand.getJSONObject(0).optJSONObject("content");
-                      if (content == null) return null;
+                      if (content == null) { lastError = "no-content"; return null; }
                       JSONArray parts = content.optJSONArray("parts");
-                      if (parts == null) return null;
+                      if (parts == null) { lastError = "no-parts"; return null; }
                       for (int i = 0; i < parts.length(); i++) {
                           JSONObject inl = parts.getJSONObject(i).optJSONObject("inlineData");
                           if (inl == null) inl = parts.getJSONObject(i).optJSONObject("inline_data");
@@ -1673,8 +1700,10 @@ jobs:
                           }
                           return wav(raw, rate);
                       }
+                      lastError = "no-audio";
                       return null;
                   } catch (Exception e) {
+                      lastError = "exc " + e.getClass().getSimpleName();
                       return null;
                   }
               }
