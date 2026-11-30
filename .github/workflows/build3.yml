@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 14
-                  versionName "2.4"
+                  versionCode 15
+                  versionName "2.5"
               }
               signingConfigs {
                   debug {
@@ -657,6 +657,10 @@ jobs:
               volatile String pendingDesc = "";
               volatile long pendingAt = 0;
               volatile boolean gotResult = false;
+              static class Clip { byte[] data; String ext; String text; Clip(byte[] d, String e, String t) { data = d; ext = e; text = t; } }
+              final java.util.ArrayDeque<Clip> cq = new java.util.ArrayDeque<Clip>();
+              volatile boolean prodDone = false;
+              volatile boolean firstTurnChunk = false;
               final Handler ui = new Handler(Looper.getMainLooper());
 
               @Override public IBinder onBind(Intent i) { return null; }
@@ -928,6 +932,7 @@ jobs:
 
               void ask(final String text) {
                   busy = true;
+                  firstTurnChunk = true;
                   pendingCmd = null; pendingDesc = ""; setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
                   stopVoice();
                   new Thread(new Runnable() { public void run() {
@@ -1152,6 +1157,21 @@ jobs:
                   ui.post(new Runnable() { public void run() {
                       try {
                           List<String> parts = chunkText(t);
+                          if (firstTurnChunk) {
+                              firstTurnChunk = false;
+                              if (parts.size() > 0 && parts.get(0).length() > 70) {
+                                  String head = parts.get(0);
+                                  int cut = head.lastIndexOf(' ', 70);
+                                  if (cut < 25) cut = 70;
+                                  String h = head.substring(0, cut).trim();
+                                  String rest = head.substring(cut).trim();
+                                  List<String> np = new ArrayList<String>();
+                                  if (h.length() > 0) np.add(h);
+                                  if (rest.length() > 0) np.addAll(chunkText(rest));
+                                  for (int i = 1; i < parts.size(); i++) np.add(parts.get(i));
+                                  parts = np;
+                              }
+                          }
                           synchronized (vq) {
                               for (int i = 0; i < parts.size(); i++) { vq.add(parts.get(i)); qCount++; }
                           }
@@ -1160,33 +1180,83 @@ jobs:
                   } });
               }
 
+              Clip fetchNeural(String text, boolean liteFirst) {
+                  String key = "";
+                  try { key = getSharedPreferences("ark", 0).getString("gemkey", ""); } catch (Exception e) {}
+                  if (key != null && key.trim().length() > 0) {
+                      byte[] a = null;
+                      try { a = GeminiSpeech.speak(text, key, "Leda", liteFirst); } catch (Exception e) { a = null; }
+                      if (a != null && a.length > 1000) return new Clip(a, ".wav", text);
+                      if (GeminiSpeech.lastAuthError) {
+                          try { getSharedPreferences("ark", 0).edit().remove("gemkey").apply(); } catch (Exception e) {}
+                      }
+                  }
+                  try {
+                      byte[] mp3 = EdgeSpeech.speak(text);
+                      if (mp3 != null && mp3.length >= 700) return new Clip(mp3, ".mp3", text);
+                  } catch (Exception e) {}
+                  return null;
+              }
+
               void startVoice() {
                   if (vPlaying) return;
                   if (neuralDead) { drainLocal(); return; }
                   vPlaying = true;
                   final int gen = vGen;
-                  Thread th = new Thread(new Runnable() { public void run() {
+                  prodDone = false;
+
+                  new Thread(new Runnable() { public void run() {
                       try {
-                          while (true) {
+                          boolean first = true;
+                          while (gen == vGen) {
                               String t;
                               synchronized (vq) { t = vq.poll(); }
-                              if (t == null) break;
-                              if (gen != vGen) break;
-                              boolean ok = false;
-                              try { ok = playNeural(t); } catch (Exception e) { ok = false; }
-                              if (!ok) {
-                                  neuralFails++;
-                                  if (neuralFails >= 3) neuralDead = true;
-                                  speakLocal(t);
+                              if (t == null) {
+                                  boolean more;
+                                  synchronized (vq) { more = !vq.isEmpty(); }
+                                  if (!more && !busy) break;
+                                  try { Thread.sleep(40); } catch (Exception e) {}
+                                  continue;
+                              }
+                              Clip c = null;
+                              try { c = fetchNeural(t, first); } catch (Exception e) { c = null; }
+                              first = false;
+                              if (c == null) c = new Clip(null, null, t);
+                              synchronized (cq) { cq.add(c); }
+                              if (c.data == null) break;
+                          }
+                      } catch (Exception e) {}
+                      prodDone = true;
+                  } }).start();
+
+                  new Thread(new Runnable() { public void run() {
+                      try {
+                          while (gen == vGen) {
+                              Clip c = null;
+                              synchronized (cq) { c = cq.poll(); }
+                              if (c == null) {
+                                  if (prodDone) break;
+                                  try { Thread.sleep(30); } catch (Exception e) {}
+                                  continue;
+                              }
+                              if (c.data == null) {
+                                  neuralDead = true;
+                                  speakLocal(c.text);
                                   drainLocal();
                                   break;
+                              }
+                              if (!playAudio(c.data, c.ext)) {
+                                  neuralFails++;
+                                  if (neuralFails >= 3) neuralDead = true;
+                              } else {
+                                  neuralFails = 0;
                               }
                               onSpeechDone();
                           }
                       } catch (Exception e) {}
+                      synchronized (cq) { cq.clear(); }
                       vPlaying = false;
-                  } });
-                  th.start();
+                  } }).start();
               }
 
               void drainLocal() {
@@ -1264,6 +1334,7 @@ jobs:
               void stopVoice() {
                   vGen++;
                   synchronized (vq) { vq.clear(); }
+                  synchronized (cq) { cq.clear(); }
                   MediaPlayer p = mp;
                   if (p != null) { try { p.stop(); } catch (Exception e) {} }
                   try { if (tts != null) tts.stop(); } catch (Exception e) {}
@@ -1684,7 +1755,17 @@ jobs:
                   return speak(text, key, "Leda");
               }
 
+              static final String[] MODELS_LITE = {"gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"};
+
+              public static byte[] speak(String text, String key, String voice, boolean liteFirst) {
+                  return run(text, key, voice, liteFirst ? MODELS_LITE : MODELS);
+              }
+
               public static byte[] speak(String text, String key, String voice) {
+                  return run(text, key, voice, MODELS);
+              }
+
+              static byte[] run(String text, String key, String voice, String[] MODELS) {
                   lastAuthError = false;
                   lastError = "";
                   if (key == null || key.trim().length() == 0) return null;
