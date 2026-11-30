@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 5
-                  versionName "1.5"
+                  versionCode 8
+                  versionName "1.8"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -470,6 +470,31 @@ jobs:
                   } catch (Exception e) {}
               }
 
+              void askKey() {
+                  try {
+                      SharedPreferences p = getSharedPreferences("ark", 0);
+                      final android.widget.EditText et = new android.widget.EditText(this);
+                      et.setHint("AIza...");
+                      et.setText(p.getString("gemkey", ""));
+                      et.setTextSize(13);
+                      int pad = (int) (16 * getResources().getDisplayMetrics().density);
+                      android.widget.FrameLayout fl = new android.widget.FrameLayout(this);
+                      fl.setPadding(pad, pad / 2, pad, 0);
+                      fl.addView(et);
+                      new android.app.AlertDialog.Builder(this)
+                          .setTitle("مفتاح Gemini")
+                          .setMessage("الصق مفتاح Google AI Studio هنا عشان صوت أركان يبقى بجودة Gemini")
+                          .setView(fl)
+                          .setPositiveButton("حفظ", new android.content.DialogInterface.OnClickListener() {
+                              public void onClick(android.content.DialogInterface d, int w) {
+                                  getSharedPreferences("ark", 0).edit().putString("gemkey", et.getText().toString().trim()).apply();
+                              }
+                          })
+                          .setNegativeButton("بعدين", null)
+                          .show();
+                  } catch (Exception e) {}
+              }
+
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
                   inject = readAsset("inject.js");
@@ -500,6 +525,7 @@ jobs:
                   w.addJavascriptInterface(bridge, "ArkanPhone");
                   w.loadUrl("https://arkanai.vercel.app");
                   askPerms();
+                  try { if (getSharedPreferences("ark", 0).getString("gemkey", "").trim().length() == 0) askKey(); } catch (Exception e) {}
               }
 
               @Override protected void onResume() {
@@ -581,7 +607,6 @@ jobs:
           import java.io.OutputStream;
           import java.net.HttpURLConnection;
           import java.net.URL;
-          import java.net.URLEncoder;
           import java.util.ArrayList;
           import java.util.List;
           import java.util.Locale;
@@ -604,10 +629,15 @@ jobs:
               volatile int qCount = 0;
               volatile int qDone = 0;
               volatile boolean listeningNow = false;
-              static final String TTS_URL = "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&textlen=";
               final java.util.ArrayDeque<String> vq = new java.util.ArrayDeque<String>();
               volatile boolean vPlaying = false;
+              volatile float rmsLevel = 0f;
+              volatile boolean shaking = false;
+              volatile int shakeLastX = 0;
+              volatile int shakeLastY = 0;
+              float shakeAmp = 0f;
               volatile boolean neuralDead = false;
+              volatile int neuralFails = 0;
               volatile int vGen = 0;
               volatile MediaPlayer mp = null;
               String convId;
@@ -728,6 +758,46 @@ jobs:
                   } catch (Exception e) {}
               }
 
+              final Runnable shakeTick = new Runnable() {
+                  public void run() {
+                      try {
+                          if (!listeningNow || bubble == null || wm == null) {
+                              shaking = false;
+                              rmsLevel = 0f;
+                              if (bubble != null && wm != null && (shakeLastX != 0 || shakeLastY != 0)) {
+                                  lp.x = 0;
+                                  lp.y = 0;
+                                  shakeLastX = 0;
+                                  shakeLastY = 0;
+                                  wm.updateViewLayout(bubble, lp);
+                              }
+                              return;
+                          }
+                          if (shakeAmp <= 0f) shakeAmp = 5f * getResources().getDisplayMetrics().density;
+                          float a = rmsLevel;
+                          long t = System.currentTimeMillis();
+                          int dx = (int) (Math.sin(t / 42.0) * a * shakeAmp);
+                          int dy = (int) (Math.abs(Math.cos(t / 57.0)) * a * shakeAmp * 0.6f);
+                          if (dx != shakeLastX || dy != shakeLastY) {
+                              lp.x = dx;
+                              lp.y = dy;
+                              shakeLastX = dx;
+                              shakeLastY = dy;
+                              wm.updateViewLayout(bubble, lp);
+                          }
+                          ui.postDelayed(this, 33);
+                      } catch (Exception e) {
+                          shaking = false;
+                      }
+                  }
+              };
+
+              void startShake() {
+                  if (shaking) return;
+                  shaking = true;
+                  ui.post(shakeTick);
+              }
+
               void startListen() {
                   try {
                       if (listeningNow) return;
@@ -740,7 +810,13 @@ jobs:
                           sr.setRecognitionListener(new RecognitionListener() {
                               public void onReadyForSpeech(Bundle b) {}
                               public void onBeginningOfSpeech() {}
-                              public void onRmsChanged(float v) {}
+                              public void onRmsChanged(float v) {
+                                  float a = (v + 2f) / 12f;
+                                  if (a < 0f) a = 0f;
+                                  if (a > 1f) a = 1f;
+                                  rmsLevel = a;
+                                  startShake();
+                              }
                               public void onBufferReceived(byte[] b) {}
                               public void onEndOfSpeech() {}
                               public void onEvent(int t, Bundle b) {}
@@ -774,7 +850,9 @@ jobs:
                       i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
                       i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
                       listeningNow = true;
+                      rmsLevel = 0f;
                       paint(true);
+                      startShake();
                       sr.startListening(i);
                   } catch (Exception e) { listeningNow = false; paint(false); toast("الميك مش شغال"); }
               }
@@ -1027,7 +1105,8 @@ jobs:
                               boolean ok = false;
                               try { ok = playNeural(t); } catch (Exception e) { ok = false; }
                               if (!ok) {
-                                  neuralDead = true;
+                                  neuralFails++;
+                                  if (neuralFails >= 3) neuralDead = true;
                                   speakLocal(t);
                                   drainLocal();
                                   break;
@@ -1058,30 +1137,33 @@ jobs:
               }
 
               boolean playNeural(String text) {
+                  String key = "";
+                  try { key = getSharedPreferences("ark", 0).getString("gemkey", ""); } catch (Exception e) {}
+                  if (key != null && key.trim().length() > 0) {
+                      byte[] a = null;
+                      try { a = GeminiSpeech.speak(text, key); } catch (Exception e) { a = null; }
+                      if (a != null && a.length > 1000) {
+                          if (playAudio(a, ".wav")) return true;
+                      } else if (GeminiSpeech.lastAuthError) {
+                          try { getSharedPreferences("ark", 0).edit().remove("gemkey").apply(); } catch (Exception e) {}
+                      }
+                  }
+                  try {
+                      byte[] mp3 = EdgeSpeech.speak(text);
+                      if (mp3 != null && mp3.length >= 700) return playAudio(mp3, ".mp3");
+                  } catch (Exception e) {}
+                  return false;
+              }
+
+              boolean playAudio(byte[] data, String ext) {
                   File f = null;
                   MediaPlayer p = null;
                   try {
-                      boolean ar = false;
-                      for (int i = 0; i < text.length(); i++) { char ch = text.charAt(i); if (ch >= 0x0600 && ch <= 0x06FF) { ar = true; break; } }
-                      String u = TTS_URL + text.length() + "&tl=" + (ar ? "ar" : "en") + "&q=" + URLEncoder.encode(text, "UTF-8");
-                      HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
-                      c.setConnectTimeout(6000);
-                      c.setReadTimeout(12000);
-                      c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
-                      c.setRequestProperty("Referer", "https://translate.google.com/");
-                      if (c.getResponseCode() != 200) return false;
-                      String ct = c.getContentType();
-                      if (ct == null || ct.indexOf("audio") < 0) return false;
-                      f = File.createTempFile("arkv", ".mp3", getCacheDir());
-                      InputStream in = c.getInputStream();
-                      FileOutputStream out = new FileOutputStream(f);
-                      byte[] buf = new byte[8192];
-                      int n;
-                      while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                      out.flush();
-                      out.close();
-                      in.close();
-                      if (f.length() < 700) return false;
+                      f = File.createTempFile("arkv", ext, getCacheDir());
+                      FileOutputStream fo = new FileOutputStream(f);
+                      fo.write(data);
+                      fo.flush();
+                      fo.close();
                       final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
                       p = new MediaPlayer();
                       try {
@@ -1095,7 +1177,7 @@ jobs:
                       p.prepare();
                       mp = p;
                       p.start();
-                      latch.await(60, java.util.concurrent.TimeUnit.SECONDS);
+                      latch.await(90, java.util.concurrent.TimeUnit.SECONDS);
                       return true;
                   } catch (Exception e) {
                       return false;
@@ -1128,6 +1210,507 @@ jobs:
                       if (clean.length() > 0) queueSpeech(clean);
                       return from + cut;
                   } catch (Exception e) { return from; }
+              }
+          }
+          EOF
+          cat > phone/app/src/main/java/com/arkan/phone/EdgeSpeech.java <<'EOF'
+          package com.arkan.phone;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.EOFException;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.io.BufferedInputStream;
+          import java.io.BufferedOutputStream;
+          import java.net.URL;
+          import java.security.SecureRandom;
+          import java.text.SimpleDateFormat;
+          import java.util.Arrays;
+          import java.util.Date;
+          import java.util.Locale;
+          import java.util.TimeZone;
+          import javax.net.ssl.SSLParameters;
+          import javax.net.ssl.SSLSocket;
+          import javax.net.ssl.SSLSocketFactory;
+
+          public class EdgeSpeech {
+              static final String TRUSTED = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+              static final String GECVER = "2-143.0.3650.75";
+              static final String HOST = "speech.platform.bing.com";
+              static final String WSPATH = "/consumer/speech/synthesize/readaloud/edge/v1";
+
+              static final int[] SHA_INITIAL = {0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19};
+              static final int[] SHA_STATE = {0xFD9FBEA2,0x91243CE7,0xBE499094,0xCD2E1E0A,0x6C006F49,0x04BD35AB,0xFEB0A7E4,0x03EFFBD2};
+              static final int[] SHA_SCHEDULE = {0xEB24BF9E,0x1558691F,0xA0C09EE2,0x0CFA32BA,0xA622EE8C,0xD1DD9491,0xC0DD25A0,0xF9E70AB6,0xF0C31573,0x7058CE4E,0x7188E606,0x00E5AB33,0xD258B060,0x72766564};
+              static final int[] SHA_ROUND = {
+                  0x428A2F98,0x71374491,0xB5C0FBCF,0xE9B5DBA5,0x3956C25B,0x59F111F1,0x923F82A4,0xAB1C5ED5,
+                  0xD807AA98,0x12835B01,0x243185BE,0x550C7DC3,0x72BE5D74,0x80DEB1FE,0x9BDC06A7,0xC19BF174,
+                  0xE49B69C1,0xEFBE4786,0x0FC19DC6,0x240CA1CC,0x2DE92C6F,0x4A7484AA,0x5CB0A9DC,0x76F988DA,
+                  0x983E5152,0xA831C66D,0xB00327C8,0xBF597FC7,0xC6E00BF3,0xD5A79147,0x06CA6351,0x14292967,
+                  0x27B70A85,0x2E1B2138,0x4D2C6DFC,0x53380D13,0x650A7354,0x766A0ABB,0x81C2C92E,0x92722C85,
+                  0xA2BFE8A1,0xA81A664B,0xC24B8B70,0xC76C51A3,0xD192E819,0xD6990624,0xF40E3585,0x106AA070,
+                  0x19A4C116,0x1E376C08,0x2748774C,0x34B0BCB5,0x391C0CB3,0x4ED8AA4A,0x5B9CCA4F,0x682E6FF3,
+                  0x748F82EE,0x78A5636F,0x84C87814,0x8CC70208,0x90BEFFFA,0xA4506CEB,0xBEF9A3F7,0xC67178F2};
+              static final int SHA_ADJUST = 0xC9DC06A7;
+              static final int SIGMA0_ADJ = 0x059C0B80;
+              static final int SIGMA1_ADJ = 0x000B92C0;
+              static final int[] COEFF = {0xE82E91B1,0x44DE24C6,0x3BEB65BC,0xC89C5933,0x8D1EC211,0x314EF5D5,0xE92491B1,0xF0A5B9D5,0x06064CF3,0xDA79FA60,0xBED20560,0x89F9C9F8,0x35FA38C6,0xCB49E3C6};
+              static final int[] OFFS = {0xB32700D0,0x88DFF51D,0x29514038,0xB328CBDF,0xD405B4D5,0x26E55F3C,0x607801C6,0x82B2C1FB,0xFA51A3DA,0x207CC464,0x3C3C74F3,0xD2D14B61,0xBB04A2C1,0xC5626167};
+              static final int CS64_FACTOR = 0x82893933;
+              static final int CS64_ADJ0 = 0xF2F90B1A;
+              static final int CS64_ADJ1 = 0x0B1A0000;
+              static int[] BLOCK;
+
+              static { BLOCK = SHA_ROUND.clone(); BLOCK[14] = SHA_ADJUST; }
+
+              static int rotr(int v, int n) { return (v >>> n) | (v << (32 - n)); }
+              static int rol16(int v) { return (v << 16) | (v >>> 16); }
+              static int S0(int v) { return rotr(v,7) ^ rotr(v,18) ^ (v >>> 3); }
+              static int S1(int v) { return rotr(v,17) ^ rotr(v,19) ^ (v >>> 10); }
+              static int B0(int v) { return rotr(v,2) ^ rotr(v,13) ^ rotr(v,22); }
+              static int B1(int v) { return rotr(v,6) ^ rotr(v,11) ^ rotr(v,25); }
+
+              static void expand(int[] w, int from) {
+                  for (int i = from; i < 64; i++) w[i] = S1(w[i-2]) + w[i-7] + S0(w[i-15]) + w[i-16];
+              }
+
+              static int[] rounds(int[] st, int[] w, int from, int[] K) {
+                  int a=st[0],b=st[1],c=st[2],d=st[3],e=st[4],f=st[5],g=st[6],h=st[7];
+                  for (int i = from; i < 64; i++) {
+                      int t1 = h + B1(e) + (g ^ (e & (f ^ g))) + K[i] + w[i];
+                      int t2 = B0(a) + ((a & b) | (c & (a | b)));
+                      h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+                  }
+                  return new int[]{a,b,c,d,e,f,g,h};
+              }
+
+              static int[] shaInit(byte[] d) {
+                  int[] w = new int[64];
+                  w[14] = ((d[0]&0xFF)<<16)|((d[1]&0xFF)<<8)|(d[2]&0xFF);
+                  w[15] = ((d[3]&0xFF)<<24)|((d[4]&0xFF)<<16)|((d[5]&0xFF)<<8)|(d[6]&0xFF);
+                  for (int i = 16; i <= 29; i++) {
+                      int v = SHA_SCHEDULE[i-16];
+                      if (i-2 >= 14) v += (i == 16) ? (S1(w[i-2]) ^ SIGMA1_ADJ) : S1(w[i-2]);
+                      if (i-7 >= 14) v += w[i-7];
+                      if (i-15 >= 14) v += (i == 29) ? (S0(w[i-15]) ^ SIGMA0_ADJ) : S0(w[i-15]);
+                      w[i] = v;
+                  }
+                  w[30] = S1(w[28]) + w[23] + S0(w[15]) + w[14] + SHA_ADJUST - SHA_ROUND[14];
+                  expand(w, 31);
+                  int[] wk = rounds(SHA_STATE, w, 14, BLOCK);
+                  int[] out = new int[8];
+                  for (int i = 0; i < 8; i++) out[i] = SHA_INITIAL[i] + wk[i];
+                  return out;
+              }
+
+              static byte[] sha256(byte[] data) {
+                  int length = 57 + data.length;
+                  ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                  bo.write(data, 7, data.length - 7);
+                  bo.write(0x80);
+                  int pad = ((55 - length) % 64 + 64) % 64;
+                  for (int i = 0; i < pad; i++) bo.write(0);
+                  long bits = (long) length * 8;
+                  for (int i = 7; i >= 0; i--) bo.write((int)((bits >>> (8*i)) & 0xFF));
+                  byte[] msg = bo.toByteArray();
+                  int[] state = shaInit(Arrays.copyOfRange(data, 0, 7));
+                  for (int off = 0; off + 64 <= msg.length; off += 64) {
+                      int[] w = new int[64];
+                      for (int i = 0; i < 16; i++)
+                          w[i] = ((msg[off+4*i]&0xFF)<<24)|((msg[off+4*i+1]&0xFF)<<16)|((msg[off+4*i+2]&0xFF)<<8)|(msg[off+4*i+3]&0xFF);
+                      expand(w, 16);
+                      int[] wk = rounds(state, w, 0, SHA_ROUND);
+                      for (int i = 0; i < 8; i++) state[i] = state[i] + wk[i];
+                  }
+                  byte[] out = new byte[32];
+                  for (int i = 0; i < 8; i++) {
+                      out[4*i] = (byte)(state[i]>>>24); out[4*i+1] = (byte)(state[i]>>>16);
+                      out[4*i+2] = (byte)(state[i]>>>8); out[4*i+3] = (byte)state[i];
+                  }
+                  return out;
+              }
+
+              static int[] cs64(byte[] data, byte[] digest) {
+                  int keyA = (digest[0]&0xFF)|((digest[1]&0xFF)<<8)|((digest[2]&0xFF)<<16)|((digest[3]&0xFF)<<24);
+                  int keyB = (digest[4]&0xFF)|((digest[5]&0xFF)<<8)|((digest[6]&0xFF)<<16)|((digest[7]&0xFF)<<24);
+                  keyA |= 1; keyB |= 1;
+                  int[] factors = { keyA * CS64_FACTOR, keyB * CS64_FACTOR };
+                  byte[] b = new byte[data.length + 1];
+                  System.arraycopy(data, 0, b, 1, data.length);
+                  int pad2 = ((-b.length) % 4 + 4) % 4;
+                  int nw = (b.length + pad2) / 4;
+                  if (nw % 2 == 1) nw++;
+                  int n = COEFF.length;
+                  int total = n + nw;
+                  int[] terms = new int[total];
+                  int[] offs = new int[total];
+                  for (int i = 0; i < n; i++) { terms[i] = COEFF[i] * factors[i % 2]; offs[i] = OFFS[i]; }
+                  for (int i = 0; i < nw; i++) {
+                      int word = 0;
+                      for (int k = 0; k < 4; k++) { int idx = i*4 + k; if (idx < b.length) word |= (b[idx] & 0xFF) << (8*k); }
+                      int term = word * ((i % 2 == 0) ? keyA : keyB);
+                      int off = rol16(word) * ((i % 2 == 0) ? 0xEF0569FB : 0xC31713DB);
+                      if (i == 0) { term += CS64_ADJ0 * factors[0]; off += CS64_ADJ1; }
+                      terms[n+i] = term; offs[n+i] = off;
+                  }
+                  int swapAcc = 0, swapLast = 0, state = 0, acc = 0;
+                  for (int i = 0; i < total; i += 2) {
+                      int x = terms[i], y = terms[i+1];
+                      int t = rol16(offs[i] + x);
+                      int q = t * 0x76F50F34;
+                      swapAcc += rol16(q) * 0xC3EFEA97 + q;
+                      t = rol16(offs[i+1] + y);
+                      q = t * 0x1881CE3C;
+                      swapLast = rol16(q) * 0x35BD1EC9 + q;
+                      swapAcc = swapAcc + swapLast;
+                      state = state * keyA + x;
+                      state = rol16(state) * 0xCF98B111;
+                      state = rol16(state) * 0x87085B9F;
+                      state = rol16(state) * 0x12CEB96D;
+                      state = rol16(state) * 0x257E1D83;
+                      acc += state;
+                      t = state * keyB + y;
+                      t = rol16(t) * 0xA27416F5;
+                      t = rol16(t) * 0xD38396FF;
+                      state = rol16(rol16(t) * 0x7C932B89) * 0xBFA49F69;
+                      acc = acc + state;
+                  }
+                  return new int[]{ swapLast ^ state, swapAcc ^ acc };
+              }
+
+              static String hex(byte[] d) {
+                  StringBuilder s = new StringBuilder();
+                  for (byte x : d) s.append(String.format("%02X", x & 0xFF));
+                  return s.toString();
+              }
+
+              static String secMsGec(double unix) {
+                  double t = unix + 11644473600.0;
+                  t -= t % 300.0;
+                  t *= 1e7;
+                  String s = String.format(Locale.US, "%.0f", t) + TRUSTED;
+                  byte[] data = s.getBytes();
+                  byte[] digest = sha256(data);
+                  int[] r = cs64(data, digest);
+                  String cs = String.format("%02X%02X%02X%02X%02X%02X%02X%02X",
+                          r[0]&0xFF,(r[0]>>>8)&0xFF,(r[0]>>>16)&0xFF,(r[0]>>>24)&0xFF,
+                          r[1]&0xFF,(r[1]>>>8)&0xFF,(r[1]>>>16)&0xFF,(r[1]>>>24)&0xFF);
+                  return cs + "-" + hex(digest);
+              }
+
+              // ---------- websocket ----------
+              static final SecureRandom RND = new SecureRandom();
+
+              static String uuidHex() {
+                  byte[] b = new byte[16]; RND.nextBytes(b);
+                  StringBuilder s = new StringBuilder();
+                  for (byte x : b) s.append(String.format("%02x", x & 0xFF));
+                  return s.toString();
+              }
+
+              static String dateString() {
+                  SimpleDateFormat f = new SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US);
+                  f.setTimeZone(TimeZone.getTimeZone("UTC"));
+                  return f.format(new Date());
+              }
+
+              static void writeFrame(OutputStream out, int opcode, boolean fin, byte[] payload) throws IOException {
+                  ByteArrayOutputStream b = new ByteArrayOutputStream();
+                  b.write((fin ? 0x80 : 0x00) | opcode);
+                  int len = payload.length;
+                  if (len < 126) b.write(0x80 | len);
+                  else if (len < 65536) { b.write(0x80 | 126); b.write((len >>> 8) & 0xFF); b.write(len & 0xFF); }
+                  else { b.write(0x80 | 127); for (int i = 7; i >= 0; i--) b.write((int)(((long)len >>> (8*i)) & 0xFF)); }
+                  byte[] mask = new byte[4]; RND.nextBytes(mask);
+                  b.write(mask);
+                  byte[] p = new byte[len];
+                  for (int i = 0; i < len; i++) p[i] = (byte)(payload[i] ^ mask[i % 4]);
+                  b.write(p);
+                  out.write(b.toByteArray());
+                  out.flush();
+              }
+
+              static int rb(InputStream in) throws IOException { int v = in.read(); if (v < 0) throw new EOFException(); return v; }
+
+              static void readFully(InputStream in, byte[] b, int len) throws IOException {
+                  int off = 0;
+                  while (off < len) { int n = in.read(b, off, len - off); if (n < 0) throw new EOFException(); off += n; }
+              }
+
+              static byte[] readFrame(InputStream in, int[] meta) throws IOException {
+                  int b0 = in.read();
+                  if (b0 < 0) return null;
+                  int b1 = rb(in);
+                  meta[0] = b0 & 0x0F;
+                  meta[1] = (b0 & 0x80) != 0 ? 1 : 0;
+                  boolean masked = (b1 & 0x80) != 0;
+                  long len = b1 & 0x7F;
+                  if (len == 126) len = (rb(in) << 8) | rb(in);
+                  else if (len == 127) { len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | rb(in); }
+                  byte[] mask = null;
+                  if (masked) { mask = new byte[4]; readFully(in, mask, 4); }
+                  byte[] data = new byte[(int) len];
+                  readFully(in, data, (int) len);
+                  if (masked) for (int i = 0; i < data.length; i++) data[i] ^= mask[i % 4];
+                  return data;
+              }
+
+
+              static String fullVoice(String shortName) {
+                  int i = shortName.lastIndexOf('-');
+                  if (i < 0) return shortName;
+                  String rest = shortName.substring(0, i);
+                  String name = shortName.substring(i + 1);
+                  return "Microsoft Server Speech Text to Speech Voice (" + rest + ", " + name + ")";
+              }
+
+              static String xmlEscape(String s) {
+                  return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&apos;");
+              }
+
+
+              static void setAlpn(SSLSocket sock) {
+                  try {
+                      SSLParameters sp = sock.getSSLParameters();
+                      try {
+                          sp.setApplicationProtocols(new String[]{"http/1.1"});
+                      } catch (NoSuchMethodError e) {
+                          java.lang.reflect.Method m = sp.getClass().getMethod("setAlpnProtocols", byte[][].class, boolean.class);
+                          m.invoke(sp, new byte[][]{"http/1.1".getBytes("UTF-8")}, Boolean.FALSE);
+                      }
+                      sock.setSSLParameters(sp);
+                  } catch (Throwable e) {}
+              }
+
+              public static byte[] speak(String text) throws Exception {
+                  boolean ar = false;
+                  for (int i = 0; i < text.length(); i++) { char ch = text.charAt(i); if (ch >= 0x0600 && ch <= 0x06FF) { ar = true; break; } }
+                  String voice = ar ? "en-US-AvaMultilingualNeural" : "en-US-AvaMultilingualNeural";
+                  return synth(text, voice);
+              }
+
+              public static byte[] synth(String text, String voice) throws Exception {
+                  String token = secMsGec(System.currentTimeMillis() / 1000.0);
+                  String url = "wss://" + HOST + WSPATH + "?TrustedClientToken=" + TRUSTED
+                          + "&ConnectionId=" + uuidHex() + "&Sec-MS-GEC=" + token + "&Sec-MS-GEC-Version=" + GECVER;
+                  SSLSocketFactory f = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                  java.net.Socket plain = new java.net.Socket();
+                  plain.connect(new java.net.InetSocketAddress(HOST, 443), 8000);
+                  SSLSocket sock = (SSLSocket) f.createSocket(plain, HOST, 443, true);
+                  try { sock.setSoTimeout(15000); } catch (Exception e) {}
+                  setAlpn(sock);
+                  sock.startHandshake();
+                  OutputStream out = new BufferedOutputStream(sock.getOutputStream());
+                  BufferedInputStream in = new BufferedInputStream(sock.getInputStream());
+                  byte[] kb = new byte[16]; RND.nextBytes(kb);
+                  String key = android.util.Base64.encodeToString(kb, android.util.Base64.NO_WRAP);
+                  StringBuilder req = new StringBuilder();
+                  req.append("GET ").append(url.substring(url.indexOf("/", 8))).append(" HTTP/1.1\r\n");
+                  req.append("Host: ").append(HOST).append("\r\n");
+                  req.append("Upgrade: websocket\r\nConnection: Upgrade\r\n");
+                  req.append("Sec-WebSocket-Key: ").append(key).append("\r\n");
+                  req.append("Sec-WebSocket-Version: 13\r\n");
+                  req.append("Pragma: no-cache\r\nCache-Control: no-cache\r\n");
+                  req.append("Origin: chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold\r\n");
+                  req.append("Accept-Encoding: gzip, deflate, br, zstd\r\n");
+                  req.append("Accept-Language: en-US,en;q=0.9\r\n");
+                  req.append("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0\r\n");
+                  req.append("Cookie: muid=").append(uuidHex().toUpperCase()).append(";\r\n\r\n");
+                  out.write(req.toString().getBytes("UTF-8"));
+                  out.flush();
+                  ByteArrayOutputStream head = new ByteArrayOutputStream();
+                  int state = 0;
+                  while (state < 4) {
+                      int c = in.read();
+                      if (c < 0) throw new IOException("eof in handshake");
+                      head.write(c);
+                      if ((state == 0 || state == 2) && c == '\r') state++;
+                      else if ((state == 1 || state == 3) && c == '\n') state++;
+                      else state = (c == '\r') ? 1 : 0;
+                      if (head.size() > 8192) throw new IOException("handshake too long");
+                  }
+                  String hs = head.toString("UTF-8");
+                  if (!hs.startsWith("HTTP/1.1 101")) {
+                      StringBuilder dbg = new StringBuilder();
+                      try { int c2; while (dbg.length() < 600) { c2 = in.read(); if (c2 < 0) break; dbg.append((char)c2); } } catch (Exception e2) {}
+                      throw new IOException("HSFAIL: " + hs.replace("\r\n"," | ") + " BODY:" + dbg);
+                  }
+
+                  String cfg = "X-Timestamp:" + dateString() + "\r\n"
+                          + "Content-Type:application/json; charset=utf-8\r\n"
+                          + "Path:speech.config\r\n\r\n"
+                          + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"true\",\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-96kbitrate-mono-mp3\"}}}}\r\n";
+                  writeFrame(out, 1, true, cfg.getBytes("UTF-8"));
+
+                  String ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>"
+                          + "<voice name='" + fullVoice(voice) + "'><prosody pitch='+0Hz' rate='+0%' volume='+0%'>"
+                          + xmlEscape(text) + "</prosody></voice></speak>";
+                  String sr = "X-RequestId:" + uuidHex() + "\r\n"
+                          + "Content-Type:application/ssml+xml\r\n"
+                          + "X-Timestamp:" + dateString() + "Z\r\n"
+                          + "Path:ssml\r\n\r\n" + ssml;
+                  writeFrame(out, 1, true, sr.getBytes("UTF-8"));
+
+                  ByteArrayOutputStream audio = new ByteArrayOutputStream();
+                  ByteArrayOutputStream frag = new ByteArrayOutputStream();
+                  int fragOp = 0;
+                  int[] meta = new int[2];
+                  while (true) {
+                      byte[] p = readFrame(in, meta);
+                      if (p == null) break;
+                      int op = meta[0];
+                      boolean fin = meta[1] == 1;
+                      if (op == 8) break;
+                      if (op == 9) { writeFrame(out, 0xA, true, p); continue; }
+                      if (op == 0xA) continue;
+                      if (op == 1 || op == 2) { frag.reset(); fragOp = op; }
+                      frag.write(p);
+                      if (!fin) continue;
+                      byte[] msg = frag.toByteArray();
+                      if (fragOp == 1) {
+                          String s = new String(msg, "UTF-8");
+                          if (s.contains("Path:turn.end")) break;
+                      } else if (fragOp == 2) {
+                          if (msg.length < 3) continue;
+                          int hl = ((msg[0] & 0xFF) << 8) | (msg[1] & 0xFF);
+                          if (hl <= 0 || 2 + hl > msg.length) continue;
+                          String hdrs = new String(msg, 2, hl, "UTF-8");
+                          if (!hdrs.contains("Path:audio")) continue;
+                          if (!hdrs.contains("Content-Type")) continue;
+                          audio.write(msg, 2 + hl, msg.length - 2 - hl);
+                      }
+                      frag.reset();
+                  }
+                  try { sock.close(); } catch (Exception e) {}
+                  return audio.toByteArray();
+              }
+
+          }
+          EOF
+          cat > phone/app/src/main/java/com/arkan/phone/GeminiSpeech.java <<'EOF'
+          package com.arkan.phone;
+
+          import android.util.Base64;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+
+          public class GeminiSpeech {
+              static final String BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+              static final String MODEL = "gemini-3.8-flash-tts";
+              static final String STYLE = "Say in casual Egyptian Arabic, warm and friendly, natural conversational pace, like a close friend talking. Do not read this instruction aloud: ";
+              public static volatile boolean lastAuthError = false;
+
+              public static byte[] speak(String text, String key) {
+                  return speak(text, key, "Leda");
+              }
+
+              public static byte[] speak(String text, String key, String voice) {
+                  lastAuthError = false;
+                  if (key == null || key.trim().length() == 0) return null;
+                  try {
+                      JSONObject voiceCfg = new JSONObject().put("prebuiltVoiceConfig",
+                              new JSONObject().put("voiceName", voice));
+                      JSONObject gen = new JSONObject()
+                              .put("responseModalities", new JSONArray().put("AUDIO"))
+                              .put("speechConfig", new JSONObject().put("voiceConfig", voiceCfg));
+                      JSONObject part = new JSONObject().put("text", STYLE + text);
+                      JSONObject body = new JSONObject()
+                              .put("contents", new JSONArray().put(
+                                      new JSONObject().put("parts", new JSONArray().put(part))))
+                              .put("generationConfig", gen);
+
+                      HttpURLConnection c = (HttpURLConnection) new URL(BASE + MODEL + ":generateContent").openConnection();
+                      c.setRequestMethod("POST");
+                      c.setConnectTimeout(15000);
+                      c.setReadTimeout(90000);
+                      c.setRequestProperty("Content-Type", "application/json");
+                      c.setRequestProperty("x-goog-api-key", key.trim());
+                      c.setDoOutput(true);
+                      OutputStream o = c.getOutputStream();
+                      o.write(body.toString().getBytes("UTF-8"));
+                      o.flush();
+                      o.close();
+                      int code = c.getResponseCode();
+                      if (code == 400 || code == 401 || code == 403) { lastAuthError = true; return null; }
+                      if (code >= 400) return null;
+
+                      ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                      InputStream is = c.getInputStream();
+                      byte[] b = new byte[8192];
+                      int n;
+                      while ((n = is.read(b)) > 0) bo.write(b, 0, n);
+                      is.close();
+
+                      JSONObject r = new JSONObject(bo.toString("UTF-8"));
+                      JSONArray cand = r.optJSONArray("candidates");
+                      if (cand == null || cand.length() == 0) return null;
+                      JSONObject content = cand.getJSONObject(0).optJSONObject("content");
+                      if (content == null) return null;
+                      JSONArray parts = content.optJSONArray("parts");
+                      if (parts == null) return null;
+                      for (int i = 0; i < parts.length(); i++) {
+                          JSONObject inl = parts.getJSONObject(i).optJSONObject("inlineData");
+                          if (inl == null) inl = parts.getJSONObject(i).optJSONObject("inline_data");
+                          if (inl == null) continue;
+                          String d = inl.optString("data", "");
+                          if (d.length() == 0) continue;
+                          byte[] raw = Base64.decode(d, Base64.DEFAULT);
+                          if (raw.length > 12 && raw[0] == 'R' && raw[1] == 'I' && raw[2] == 'F' && raw[3] == 'F') return raw;
+                          String mt = inl.optString("mimeType", inl.optString("mime_type", ""));
+                          int rate = 24000;
+                          int ri = mt.indexOf("rate=");
+                          if (ri >= 0) {
+                              try {
+                                  String s = mt.substring(ri + 5).replaceAll("[^0-9].*$", "");
+                                  if (s.length() > 0) rate = Integer.parseInt(s);
+                              } catch (Exception e) {}
+                          }
+                          return wav(raw, rate);
+                      }
+                      return null;
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              static byte[] wav(byte[] pcm, int rate) {
+                  int len = pcm.length;
+                  byte[] h = new byte[44];
+                  h[0] = 'R'; h[1] = 'I'; h[2] = 'F'; h[3] = 'F';
+                  put32(h, 4, 36 + len);
+                  h[8] = 'W'; h[9] = 'A'; h[10] = 'V'; h[11] = 'E';
+                  h[12] = 'f'; h[13] = 'm'; h[14] = 't'; h[15] = ' ';
+                  put32(h, 16, 16);
+                  put16(h, 20, 1);
+                  put16(h, 22, 1);
+                  put32(h, 24, rate);
+                  put32(h, 28, rate * 2);
+                  put16(h, 32, 2);
+                  put16(h, 34, 16);
+                  h[36] = 'd'; h[37] = 'a'; h[38] = 't'; h[39] = 'a';
+                  put32(h, 40, len);
+                  byte[] out = new byte[44 + len];
+                  System.arraycopy(h, 0, out, 0, 44);
+                  System.arraycopy(pcm, 0, out, 44, len);
+                  return out;
+              }
+
+              static void put32(byte[] a, int o, int v) {
+                  a[o] = (byte) (v & 0xFF);
+                  a[o + 1] = (byte) ((v >> 8) & 0xFF);
+                  a[o + 2] = (byte) ((v >> 16) & 0xFF);
+                  a[o + 3] = (byte) ((v >> 24) & 0xFF);
+              }
+
+              static void put16(byte[] a, int o, int v) {
+                  a[o] = (byte) (v & 0xFF);
+                  a[o + 1] = (byte) ((v >> 8) & 0xFF);
               }
           }
           EOF
