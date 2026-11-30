@@ -1,0 +1,1185 @@
+name: build-apk3
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build3.yml'
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+      - name: Generate project
+        run: |
+          mkdir -p phone/$(dirname settings.gradle)
+          cat > phone/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "ArkanPhone"
+          include ':app'
+          EOF
+          mkdir -p phone/$(dirname build.gradle)
+          cat > phone/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.2.2' apply false }
+          EOF
+          mkdir -p phone/$(dirname gradle.properties)
+          cat > phone/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+          mkdir -p phone/$(dirname app/build.gradle)
+          cat > phone/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.arkan.phone'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.arkan.phone"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 4
+                  versionName "1.4"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          mkdir -p phone/$(dirname app/src/main/AndroidManifest.xml)
+          cat > phone/app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+          <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+          <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+          <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <queries>
+              <intent>
+                  <action android:name="android.speech.RecognitionService"/>
+              </intent>
+              <intent>
+                  <action android:name="android.intent.action.TTS_SERVICE"/>
+              </intent>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+              </queries>
+              <application android:label="Arkan" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".ArkanService" android:exported="true" android:label="Arkan"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService"/>
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility"/>
+                  </service>
+                  <service android:name=".BubbleService" android:exported="false" android:foregroundServiceType="microphone|specialUse">
+                  <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="floating voice assistant"/>
+              </service>
+          </application>
+          </manifest>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/xml/accessibility.xml)
+          cat > phone/app/src/main/res/xml/accessibility.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault|flagReportViewIds"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100"
+              android:description="@string/a11y_desc"/>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/values/strings.xml)
+          cat > phone/app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="a11y_desc">Lets Arkan open apps, tap and type when you ask it to.</string>
+          </resources>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/java/com/arkan/phone/ArkanService.java)
+          cat > phone/app/src/main/java/com/arkan/phone/ArkanService.java <<'EOF'
+          package com.arkan.phone;
+          
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.Bundle;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import java.util.List;
+          
+          public class ArkanService extends AccessibilityService {
+              static ArkanService I;
+          
+              @Override protected void onServiceConnected() { I = this; }
+              @Override public boolean onUnbind(android.content.Intent i) { I = null; return super.onUnbind(i); }
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+          
+              static boolean act(int a) { return I != null && I.performGlobalAction(a); }
+          
+              static String read() {
+                  if (I == null) return "";
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return "";
+                  StringBuilder sb = new StringBuilder();
+                  walk(r, sb, 0);
+                  return sb.toString();
+              }
+          
+              static void walk(AccessibilityNodeInfo n, StringBuilder sb, int d) {
+                  if (n == null || sb.length() > 6000) return;
+                  CharSequence t = n.getText();
+                  CharSequence c = n.getContentDescription();
+                  if (t != null && t.length() > 0) sb.append(t).append('\n');
+                  else if (c != null && c.length() > 0) sb.append(c).append('\n');
+                  for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), sb, d + 1);
+              }
+          
+              static boolean click(String text) {
+                  if (I == null) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return false;
+                  List<AccessibilityNodeInfo> l = r.findAccessibilityNodeInfosByText(text);
+                  for (AccessibilityNodeInfo n : l) {
+                      AccessibilityNodeInfo p = n;
+                      while (p != null && !p.isClickable()) p = p.getParent();
+                      if (p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                  }
+                  return false;
+              }
+          
+              static boolean type(String text) {
+                  if (I == null) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return false;
+                  AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (f == null) return false;
+                  Bundle b = new Bundle();
+                  b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                  return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+              }
+          
+              static boolean scroll(boolean down) {
+                  if (I == null) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  return r != null && scrollIn(r, down);
+              }
+          
+              static boolean scrollIn(AccessibilityNodeInfo n, boolean down) {
+                  if (n == null) return false;
+                  if (n.isScrollable()) {
+                      return n.performAction(down ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                  }
+                  for (int i = 0; i < n.getChildCount(); i++) if (scrollIn(n.getChild(i), down)) return true;
+                  return false;
+              }
+          }
+          EOF
+          mkdir -p phone/$(dirname app/src/main/java/com/arkan/phone/Bridge.java)
+          cat > phone/app/src/main/java/com/arkan/phone/Bridge.java <<'EOF'
+          package com.arkan.phone;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import android.speech.tts.TextToSpeech;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebView;
+          import java.net.URLEncoder;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Locale;
+
+          public class Bridge {
+              final Context c;
+              final Activity act;
+              final WebView web;
+              final Handler ui = new Handler(Looper.getMainLooper());
+              SpeechRecognizer sr;
+              TextToSpeech tts;
+              volatile boolean ttsReady = false;
+              String pendingSpeak = null;
+
+              Bridge(Activity a, WebView w) {
+                  this.act = a;
+                  this.c = a.getApplicationContext();
+                  this.web = w;
+              }
+
+              void go(Intent i) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); c.startActivity(i); }
+
+              void js(final String code) {
+                  try { web.post(new Runnable() { public void run() { try { web.evaluateJavascript(code, null); } catch (Exception e) {} } }); } catch (Exception e) {}
+              }
+
+              static String q(String s) {
+                  if (s == null) return "";
+                  return s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ").replace("\r", " ");
+              }
+
+              boolean micOk() { return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED; }
+
+              @JavascriptInterface public String status() { return ArkanService.I != null ? "on" : "off"; }
+
+              @JavascriptInterface public void openAccessibilitySettings() { go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+
+              @JavascriptInterface public String openApp(String name) {
+                  try {
+                      PackageManager pm = c.getPackageManager();
+                      Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                      List<ResolveInfo> l = pm.queryIntentActivities(q, 0);
+                      String w = name.toLowerCase().trim();
+                      for (ResolveInfo r : l) {
+                          String label = String.valueOf(r.loadLabel(pm)).toLowerCase();
+                          String pkg = r.activityInfo.packageName.toLowerCase();
+                          if (label.equals(w) || pkg.equals(w) || label.contains(w)) {
+                              Intent i = pm.getLaunchIntentForPackage(r.activityInfo.packageName);
+                              if (i != null) { go(i); return "ok:" + label; }
+                          }
+                      }
+                  } catch (Exception e) { return "error:" + e.getMessage(); }
+                  return "notfound";
+              }
+
+              @JavascriptInterface public String listApps() {
+                  PackageManager pm = c.getPackageManager();
+                  Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  StringBuilder sb = new StringBuilder();
+                  for (ResolveInfo r : pm.queryIntentActivities(q, 0)) sb.append(r.loadLabel(pm)).append('\n');
+                  return sb.toString();
+              }
+
+              @JavascriptInterface public void dial(String n) { go(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + n))); }
+              @JavascriptInterface public void sms(String n, String t) {
+                  Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + n)); i.putExtra("sms_body", t); go(i);
+              }
+              @JavascriptInterface public void whatsapp(String n, String t) {
+                  try { go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + n.replaceAll("[^0-9]", "") + "?text=" + URLEncoder.encode(t, "UTF-8")))); } catch (Exception e) {}
+              }
+              @JavascriptInterface public void openUrl(String u) { go(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); }
+              @JavascriptInterface public void alarm(int h, int m, String msg) {
+                  Intent i = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM);
+                  i.putExtra(android.provider.AlarmClock.EXTRA_HOUR, h);
+                  i.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, m);
+                  i.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, msg);
+                  go(i);
+              }
+
+              @JavascriptInterface public boolean home() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_HOME); }
+              @JavascriptInterface public boolean back() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK); }
+              @JavascriptInterface public boolean recents() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_RECENTS); }
+              @JavascriptInterface public boolean notifications() { return ArkanService.act(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS); }
+              @JavascriptInterface public boolean clickText(String t) { return ArkanService.click(t); }
+              @JavascriptInterface public boolean typeText(String t) { return ArkanService.type(t); }
+              @JavascriptInterface public boolean scroll(boolean down) { return ArkanService.scroll(down); }
+              @JavascriptInterface public String readScreen() { return ArkanService.read(); }
+
+              @JavascriptInterface public String hasVoice() {
+                  String r = "";
+                  try { if (!micOk()) r = "perm"; } catch (Exception e) {}
+                  try { if (SpeechRecognizer.isRecognitionAvailable(c)) { r = r.length() > 0 ? r + ",stt" : "stt"; } } catch (Exception e) {}
+                  if (ttsReady) r = r.length() > 0 ? r + ",tts" : "tts";
+                  return r.length() > 0 ? r : "none";
+              }
+
+              @JavascriptInterface public void askMic() {
+                  ui.post(new Runnable() { public void run() {
+                      try { act.requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 9); } catch (Exception e) {}
+                  } });
+              }
+
+              @JavascriptInterface public void listen() {
+                  ui.post(new Runnable() { public void run() {
+                      try {
+                          if (!micOk()) { js("window.__heardErr&&__heardErr(9)"); return; }
+                          if (!SpeechRecognizer.isRecognitionAvailable(c)) { js("window.__heardErr&&__heardErr(2)"); return; }
+                          if (sr == null) {
+                              sr = SpeechRecognizer.createSpeechRecognizer(c);
+                              sr.setRecognitionListener(new RecognitionListener() {
+                                  public void onReadyForSpeech(Bundle b) {}
+                                  public void onBeginningOfSpeech() {}
+                                  public void onRmsChanged(float v) {}
+                                  public void onBufferReceived(byte[] b) {}
+                                  public void onEndOfSpeech() {}
+                                  public void onEvent(int t, Bundle b) {}
+                                  public void onError(int e) { js("window.__heardErr&&__heardErr(" + e + ")"); }
+                                  public void onPartialResults(Bundle b) {
+                                      try {
+                                          ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                                          if (l != null && l.size() > 0) js("window.__heardPartial&&__heardPartial('" + q(l.get(0)) + "')");
+                                      } catch (Exception e) {}
+                                  }
+                                  public void onResults(Bundle b) {
+                                      String t = "";
+                                      try {
+                                          ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                                          if (l != null && l.size() > 0) t = l.get(0);
+                                      } catch (Exception e) {}
+                                      js("window.__heard&&__heard('" + q(t) + "')");
+                                  }
+                              });
+                          }
+                          Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                          i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                          i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
+                          i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-EG");
+                          i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                          i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                          i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, c.getPackageName());
+                          sr.startListening(i);
+                      } catch (Exception e) { js("window.__heardErr&&__heardErr(2)"); }
+                  } });
+              }
+
+              @JavascriptInterface public void stopListen() {
+                  ui.post(new Runnable() { public void run() { try { if (sr != null) sr.stopListening(); } catch (Exception e) {} } });
+              }
+
+              void doSpeak(final String t) {
+                  try {
+                      if (tts == null) { pendingSpeak = t; return; }
+                      if (!ttsReady) { pendingSpeak = t; return; }
+                      tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "ark");
+                  } catch (Exception e) {}
+              }
+
+              @JavascriptInterface public void speak(final String t) {
+                  ui.post(new Runnable() { public void run() {
+                      try {
+                          if (t == null || t.trim().length() == 0) return;
+                          if (tts == null) {
+                              pendingSpeak = t;
+                              tts = new TextToSpeech(c, new TextToSpeech.OnInitListener() {
+                                  public void onInit(int st) {
+                                      if (st != TextToSpeech.SUCCESS) { js("window.__ttsErr&&__ttsErr()"); return; }
+                                      try { tts.setLanguage(new Locale("ar", "EG")); } catch (Exception e) {
+                                          try { tts.setLanguage(Locale.getDefault()); } catch (Exception e2) {}
+                                      }
+                                      ttsReady = true;
+                                      js("window.__ttsReady&&__ttsReady()");
+                                      if (pendingSpeak != null) { String p = pendingSpeak; pendingSpeak = null; doSpeak(p); }
+                                  }
+                              });
+                              return;
+                          }
+                          doSpeak(t);
+                      } catch (Exception e) {}
+                  } });
+              }
+
+              @JavascriptInterface public void stopSpeak() {
+                  ui.post(new Runnable() { public void run() { try { pendingSpeak = null; if (tts != null) tts.stop(); } catch (Exception e) {} } });
+              }
+
+              void destroy() {
+                  try { if (sr != null) { sr.destroy(); sr = null; } } catch (Exception e) {}
+                  try { if (tts != null) { tts.stop(); tts.shutdown(); tts = null; } } catch (Exception e) {}
+              }
+          }
+          EOF
+          mkdir -p phone/$(dirname app/src/main/java/com/arkan/phone/MainActivity.java)
+          cat > phone/app/src/main/java/com/arkan/phone/MainActivity.java <<'EOF'
+          package com.arkan.phone;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+
+          public class MainActivity extends Activity {
+              WebView w;
+              ValueCallback<Uri[]> cb;
+              Bridge bridge;
+              String inject = "";
+
+              String readAsset(String name) {
+                  try {
+                      InputStream is = getAssets().open(name);
+                      ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                      byte[] b = new byte[8192];
+                      int n;
+                      while ((n = is.read(b)) > 0) bo.write(b, 0, n);
+                      is.close();
+                      return bo.toString("UTF-8");
+                  } catch (Exception e) { return ""; }
+              }
+
+              void askPerms() {
+                  try {
+                      java.util.ArrayList<String> need = new java.util.ArrayList<String>();
+                      if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) need.add(android.Manifest.permission.RECORD_AUDIO);
+                      if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) need.add("android.permission.POST_NOTIFICATIONS");
+                      if (need.size() > 0) requestPermissions(need.toArray(new String[0]), 9);
+                  } catch (Exception e) {}
+              }
+
+              void startBubble() {
+                  try {
+                      if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+                      if (!Settings.canDrawOverlays(this)) {
+                          SharedPreferences p = getSharedPreferences("ark", 0);
+                          if (!p.getBoolean("askedOverlay", false)) {
+                              p.edit().putBoolean("askedOverlay", true).apply();
+                              try { startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); } catch (Exception e) {}
+                          }
+                          return;
+                      }
+                      Intent s = new Intent(this, BubbleService.class);
+                      if (Build.VERSION.SDK_INT >= 26) startForegroundService(s); else startService(s);
+                  } catch (Exception e) {}
+              }
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  inject = readAsset("inject.js");
+                  w = new WebView(this);
+                  android.webkit.CookieManager.getInstance().setAcceptCookie(true);
+                  android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+                  setContentView(w);
+                  WebSettings s = w.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  w.setWebViewClient(new WebViewClient() {
+                      @Override public void onPageFinished(WebView v, String url) {
+                          if (inject != null && inject.length() > 0) {
+                              try { v.evaluateJavascript(inject, null); } catch (Exception e) {}
+                          }
+                      }
+                  });
+                  w.setWebChromeClient(new WebChromeClient() {
+                      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> f, FileChooserParams p) {
+                          if (cb != null) cb.onReceiveValue(null);
+                          cb = f;
+                          try { startActivityForResult(p.createIntent(), 7); } catch (Exception e) { cb = null; return false; }
+                          return true;
+                      }
+                  });
+                  bridge = new Bridge(this, w);
+                  w.addJavascriptInterface(bridge, "ArkanPhone");
+                  w.loadUrl("https://arkanai.vercel.app");
+                  askPerms();
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  startBubble();
+              }
+
+              @Override protected void onActivityResult(int rq, int rs, Intent d) {
+                  if (rq == 7 && cb != null) {
+                      cb.onReceiveValue(rs == RESULT_OK && d != null ? android.webkit.WebChromeClient.FileChooserParams.parseResult(rs, d) : null);
+                      cb = null;
+                  }
+              }
+
+              @Override protected void onPause() {
+                  super.onPause();
+                  android.webkit.CookieManager.getInstance().flush();
+              }
+
+              @Override protected void onStop() {
+                  super.onStop();
+                  android.webkit.CookieManager.getInstance().flush();
+              }
+
+              @Override protected void onDestroy() {
+                  try { if (bridge != null) bridge.destroy(); } catch (Exception e) {}
+                  super.onDestroy();
+              }
+
+              @Override public void onBackPressed() {
+                  if (w.canGoBack()) w.goBack(); else super.onBackPressed();
+              }
+          }
+          EOF
+          mkdir -p phone/app/src/main/java/com/arkan/phone
+          cat > phone/app/src/main/java/com/arkan/phone/BubbleService.java <<'EOF'
+          package com.arkan.phone;
+
+          import android.Manifest;
+          import android.accessibilityservice.AccessibilityService;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import android.speech.tts.TextToSpeech;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.CookieManager;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class BubbleService extends Service {
+              static final String BASE = "https://arkanai.vercel.app";
+              static final String CH = "arkan_bubble";
+              static final Pattern TAG = Pattern.compile("\\[\\[phone:([\\s\\S]*?)\\]\\]");
+
+              WindowManager wm;
+              TextView bubble;
+              WindowManager.LayoutParams lp;
+              SpeechRecognizer sr;
+              TextToSpeech tts;
+              boolean ttsReady = false;
+              volatile boolean busy = false;
+              String convId;
+              final Handler ui = new Handler(Looper.getMainLooper());
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  try { startFg(); } catch (Exception e) {}
+                  addBubble();
+                  initTts();
+              }
+
+              @Override public void onDestroy() {
+                  try { if (bubble != null && wm != null) wm.removeView(bubble); } catch (Exception e) {}
+                  try { if (sr != null) { sr.destroy(); sr = null; } } catch (Exception e) {}
+                  try { if (tts != null) { tts.stop(); tts.shutdown(); tts = null; } } catch (Exception e) {}
+                  super.onDestroy();
+              }
+
+              void startFg() {
+                  Notification.Builder b;
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                      NotificationChannel ch = new NotificationChannel(CH, "Arkan voice", NotificationManager.IMPORTANCE_LOW);
+                      ch.setShowBadge(false);
+                      nm.createNotificationChannel(ch);
+                      b = new Notification.Builder(this, CH);
+                  } else {
+                      b = new Notification.Builder(this);
+                  }
+                  b.setContentTitle("Arkan").setContentText("المساعد الصوتي شغال").setSmallIcon(android.R.drawable.ic_btn_speak_now).setOngoing(true);
+                  startForeground(7, b.build());
+              }
+
+              void initTts() {
+                  try {
+                      tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+                          public void onInit(int st) {
+                              if (st != TextToSpeech.SUCCESS) return;
+                              try { tts.setLanguage(new Locale("ar", "EG")); } catch (Exception e) {
+                                  try { tts.setLanguage(Locale.getDefault()); } catch (Exception e2) {}
+                              }
+                              ttsReady = true;
+                          }
+                      });
+                  } catch (Exception e) {}
+              }
+
+              void toast(final String t) {
+                  ui.post(new Runnable() { public void run() { try { Toast.makeText(BubbleService.this, t, Toast.LENGTH_SHORT).show(); } catch (Exception e) {} } });
+              }
+
+              int bh = 100;
+
+              void paint(final boolean on) {
+                  ui.post(new Runnable() { public void run() {
+                      try {
+                          if (bubble == null) return;
+                          GradientDrawable g = new GradientDrawable();
+                          g.setShape(GradientDrawable.RECTANGLE);
+                          g.setCornerRadius(bh / 2f);
+                          g.setColor(on ? 0xFFE5484D : 0xFF171717);
+                          g.setStroke(2, on ? 0xFFFF8080 : 0xFF3A3A3A);
+                          bubble.setBackground(g);
+                      } catch (Exception e) {}
+                  } });
+              }
+
+              void addBubble() {
+                  try {
+                      if (!Settings.canDrawOverlays(this)) return;
+                      wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                      android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                      int bw = (int) (dm.widthPixels * 0.35f);
+                      bh = (int) (bw * 0.227f);
+                      bubble = new TextView(this);
+                      bubble.setText("◆ أركان");
+                      bubble.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, bh * 0.52f);
+                      bubble.setTextColor(0xFFECECEC);
+                      bubble.setGravity(Gravity.CENTER);
+                      GradientDrawable g = new GradientDrawable();
+                      g.setShape(GradientDrawable.RECTANGLE);
+                      g.setCornerRadius(bh / 2f);
+                      g.setColor(0xFF171717);
+                      g.setStroke(2, 0xFF3A3A3A);
+                      bubble.setBackground(g);
+                      int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
+                      lp = new WindowManager.LayoutParams(bw, bh, type,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                          PixelFormat.TRANSLUCENT);
+                      lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                      lp.x = 0;
+                      lp.y = 0;
+                      bubble.setOnTouchListener(new View.OnTouchListener() {
+                          long t0;
+                          public boolean onTouch(View v, MotionEvent e) {
+                              if (e.getAction() == MotionEvent.ACTION_DOWN) { t0 = System.currentTimeMillis(); return true; }
+                              if (e.getAction() == MotionEvent.ACTION_UP) {
+                                  long dt = System.currentTimeMillis() - t0;
+                                  if (dt > 700) stopSelf(); else startListen();
+                                  return true;
+                              }
+                              return true;
+                          }
+                      });
+                      wm.addView(bubble, lp);
+                  } catch (Exception e) {}
+              }
+
+              void startListen() {
+                  try {
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); return; }
+                      if (busy) { toast("استنى شوية"); return; }
+                      if (tts != null) { try { tts.stop(); } catch (Exception e) {} }
+                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); return; }
+                      if (sr == null) {
+                          sr = SpeechRecognizer.createSpeechRecognizer(this);
+                          sr.setRecognitionListener(new RecognitionListener() {
+                              public void onReadyForSpeech(Bundle b) {}
+                              public void onBeginningOfSpeech() {}
+                              public void onRmsChanged(float v) {}
+                              public void onBufferReceived(byte[] b) {}
+                              public void onEndOfSpeech() {}
+                              public void onEvent(int t, Bundle b) {}
+                              public void onPartialResults(Bundle b) {}
+                              public void onError(int e) {
+                                  paint(false);
+                                  String m = e == 7 ? "مسمعتش حاجة" : e == 6 ? "مفيش صوت" : e == 9 ? "الميك مش مسموح" : ("مشكلة في الميك (" + e + ")");
+                                  toast(m);
+                              }
+                              public void onResults(Bundle b) {
+                                  paint(false);
+                                  String t = "";
+                                  try {
+                                      ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                                      if (l != null && l.size() > 0) t = l.get(0);
+                                  } catch (Exception e) {}
+                                  if (t == null || t.trim().length() == 0) { toast("مسمعتش حاجة"); return; }
+                                  toast(t);
+                                  ask(t);
+                              }
+                          });
+                      }
+                      Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
+                      i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-EG");
+                      i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                      i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+                      paint(true);
+                      sr.startListening(i);
+                  } catch (Exception e) { paint(false); toast("الميك مش شغال"); }
+              }
+
+              String cookie() {
+                  try { return CookieManager.getInstance().getCookie(BASE); } catch (Exception e) { return null; }
+              }
+
+              String http(String method, String path, String body) {
+                  try {
+                      HttpURLConnection c = (HttpURLConnection) new URL(BASE + path).openConnection();
+                      c.setRequestMethod(method);
+                      c.setConnectTimeout(15000);
+                      c.setReadTimeout(30000);
+                      String ck = cookie();
+                      if (ck != null) c.setRequestProperty("Cookie", ck);
+                      c.setRequestProperty("Accept", "application/json");
+                      if (body != null) {
+                          c.setDoOutput(true);
+                          c.setRequestProperty("Content-Type", "application/json");
+                          OutputStream o = c.getOutputStream();
+                          o.write(body.getBytes("UTF-8"));
+                          o.flush();
+                          o.close();
+                      }
+                      if (c.getResponseCode() >= 400) return null;
+                      BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+                      StringBuilder sb = new StringBuilder();
+                      String l;
+                      while ((l = r.readLine()) != null) sb.append(l).append('\n');
+                      r.close();
+                      return sb.toString();
+                  } catch (Exception e) { return null; }
+              }
+
+              String ensureConv() {
+                  try {
+                      String r = http("GET", "/api/conversations", null);
+                      if (r != null) {
+                          JSONArray a = new JSONObject(r).optJSONArray("conversations");
+                          if (a != null && a.length() > 0) return a.getJSONObject(0).optString("id");
+                      }
+                      String c = http("POST", "/api/conversations", "{}");
+                      if (c != null) {
+                          JSONObject o = new JSONObject(c).optJSONObject("conversation");
+                          if (o != null) return o.optString("id");
+                      }
+                  } catch (Exception e) {}
+                  return null;
+              }
+
+              void ask(final String text) {
+                  busy = true;
+                  ui.post(new Runnable() { public void run() { try { if (tts != null) tts.stop(); } catch (Exception e) {} } });
+                  new Thread(new Runnable() { public void run() {
+                      try {
+                          if (convId == null) convId = ensureConv();
+                          if (convId == null) { toast("مش مسجل دخول، افتح أركان مرة"); return; }
+                          String body = new JSONObject().put("content", text).put("stream", true).put("phone", true).toString();
+                          HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/conversations/" + convId + "/messages").openConnection();
+                          c.setRequestMethod("POST");
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(180000);
+                          String ck = cookie();
+                          if (ck != null) c.setRequestProperty("Cookie", ck);
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setDoOutput(true);
+                          OutputStream o = c.getOutputStream();
+                          o.write(body.getBytes("UTF-8"));
+                          o.flush();
+                          o.close();
+                          if (c.getResponseCode() >= 400) { toast("السيرفر رفض الطلب"); return; }
+                          BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+                          String acc = "";
+                          int scanned = 0;
+                          int spoken = 0;
+                          String line;
+                          while ((line = r.readLine()) != null) {
+                              line = line.trim();
+                              if (line.length() == 0) continue;
+                              try {
+                                  JSONObject o2 = new JSONObject(line);
+                                  if (o2.has("error")) { toast(String.valueOf(o2.opt("error"))); break; }
+                                  if (o2.has("t")) {
+                                      acc += o2.optString("t");
+                                      scanned = runTags(acc, scanned);
+                                      spoken = speakUpTo(acc, spoken, false);
+                                  }
+                              } catch (Exception e) {}
+                          }
+                          r.close();
+                          runTags(acc, scanned);
+                          speakUpTo(acc, spoken, true);
+                      } catch (Exception e) {
+                          toast("مشكلة في الاتصال");
+                      } finally {
+                          busy = false;
+                      }
+                  } }).start();
+              }
+
+              int runTags(String acc, int from) {
+                  int pos = from;
+                  try {
+                      Matcher m = TAG.matcher(acc);
+                      if (from > 0 && from <= acc.length()) m.region(from, acc.length());
+                      while (m.find()) {
+                          try { exec(new JSONObject(m.group(1))); } catch (Exception e) {}
+                          pos = m.end();
+                          try { Thread.sleep(400); } catch (Exception e) {}
+                      }
+                  } catch (Exception e) {}
+                  return pos;
+              }
+
+              void go(Intent i) {
+                  try { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); } catch (Exception e) {}
+              }
+
+              void openApp(String name) {
+                  try {
+                      PackageManager pm = getPackageManager();
+                      Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                      List<ResolveInfo> l = pm.queryIntentActivities(q, 0);
+                      String w = name.toLowerCase().trim();
+                      for (ResolveInfo r : l) {
+                          String label = String.valueOf(r.loadLabel(pm)).toLowerCase();
+                          String pkg = r.activityInfo.packageName.toLowerCase();
+                          if (label.equals(w) || pkg.equals(w) || label.contains(w)) {
+                              Intent i = pm.getLaunchIntentForPackage(r.activityInfo.packageName);
+                              if (i != null) { go(i); return; }
+                          }
+                      }
+                  } catch (Exception e) {}
+              }
+
+              void exec(JSONObject c) {
+                  String a = c.optString("a");
+                  try {
+                      if (a.equals("open_app")) { openApp(c.optString("v")); try { Thread.sleep(1400); } catch (Exception e) {} }
+                      else if (a.equals("url")) go(new Intent(Intent.ACTION_VIEW, Uri.parse(c.optString("v"))));
+                      else if (a.equals("dial")) go(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + c.optString("v"))));
+                      else if (a.equals("sms")) { Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + c.optString("v"))); i.putExtra("sms_body", c.optString("t")); go(i); }
+                      else if (a.equals("whatsapp")) go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + c.optString("v").replaceAll("[^0-9]", "") + "?text=" + Uri.encode(c.optString("t")))));
+                      else if (a.equals("alarm")) {
+                          Intent i = new Intent(android.provider.AlarmClock.ACTION_SET_ALARM);
+                          i.putExtra(android.provider.AlarmClock.EXTRA_HOUR, c.optInt("h"));
+                          i.putExtra(android.provider.AlarmClock.EXTRA_MINUTES, c.optInt("m"));
+                          i.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, c.optString("t"));
+                          go(i);
+                      }
+                      else if (a.equals("home")) ArkanService.act(AccessibilityService.GLOBAL_ACTION_HOME);
+                      else if (a.equals("back")) ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK);
+                      else if (a.equals("recents")) ArkanService.act(AccessibilityService.GLOBAL_ACTION_RECENTS);
+                      else if (a.equals("notifications")) ArkanService.act(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS);
+                      else if (a.equals("click")) ArkanService.click(c.optString("v"));
+                      else if (a.equals("type")) ArkanService.type(c.optString("v"));
+                      else if (a.equals("scroll")) ArkanService.scroll(!"up".equals(c.optString("v")));
+                  } catch (Exception e) {}
+              }
+
+              static int lastEnd(String s) {
+                  for (int i = s.length() - 1; i >= 0; i--) {
+                      char ch = s.charAt(i);
+                      if (ch == '.' || ch == '!' || ch == '?' || ch == '\u061F' || ch == '\n' || ch == '\u2026') return i + 1;
+                  }
+                  return -1;
+              }
+
+              String cleanSpeech(String t) {
+                  try {
+                      String s = t.replaceAll("\\[\\[phone:[\\s\\S]*?(\\]\\]|$)", " ")
+                          .replaceAll("```[\\s\\S]*?```", " كود ")
+                          .replaceAll("\\[(.*?)\\]\\(.*?\\)", "$1")
+                          .replaceAll("[*_#>`~|]", "")
+                          .replaceAll("\\s+", " ")
+                          .trim();
+                      return s;
+                  } catch (Exception e) { return ""; }
+              }
+
+              void queueSpeech(final String t) {
+                  if (t == null || t.length() == 0) return;
+                  ui.post(new Runnable() { public void run() {
+                      try {
+                          if (tts == null) initTts();
+                          if (tts != null && ttsReady) tts.speak(t, TextToSpeech.QUEUE_ADD, null, "ark");
+                      } catch (Exception e) {}
+                  } });
+              }
+
+              int speakUpTo(String acc, int from, boolean flush) {
+                  try {
+                      if (acc == null || from >= acc.length()) return from;
+                      String seg = acc.substring(from);
+                      int cut = lastEnd(seg);
+                      if (cut < 0) {
+                          if (!flush) return from;
+                          cut = seg.length();
+                      }
+                      String part = seg.substring(0, cut);
+                      String clean = cleanSpeech(part);
+                      if (clean.length() > 0) queueSpeech(clean);
+                      return from + cut;
+                  } catch (Exception e) { return from; }
+              }
+          }
+          EOF
+          mkdir -p phone/app/src/main/assets
+          cat > phone/app/src/main/assets/inject.js <<'EOF'
+          (function () {
+            var P = window.ArkanPhone;
+            if (!P) return;
+            if (window.__arkInj) return;
+            window.__arkInj = true;
+
+            var TAG = /\[\[phone:([\s\S]*?)\]\]/g;
+            var memo = {};
+            var speaking = true;
+            var listening = false;
+
+            function toast(t) {
+              try {
+                var d = document.createElement('div');
+                d.textContent = t;
+                d.style.cssText = 'position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#2a2a2a;color:#ececec;padding:10px 16px;border-radius:12px;font-size:14px;z-index:99999;direction:rtl;max-width:80vw;text-align:center';
+                document.body.appendChild(d);
+                setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 2800);
+              } catch (e) {}
+            }
+
+            function wrap(name) {
+              var f = P[name];
+              if (typeof f !== 'function') return;
+              P[name] = function () {
+                var k = name + '|' + JSON.stringify([].slice.call(arguments));
+                if (Object.prototype.hasOwnProperty.call(memo, k)) return memo[k];
+                var r = f.apply(P, arguments);
+                memo[k] = r;
+                return r;
+              };
+            }
+            ['openApp', 'listApps', 'dial', 'sms', 'whatsapp', 'openUrl', 'alarm', 'home', 'back', 'recents', 'notifications', 'clickText', 'typeText', 'scroll', 'readScreen'].forEach(wrap);
+
+            function exec(c) {
+              try {
+                switch (c.a) {
+                  case 'open_app': { var r = String(P.openApp(String(c.v || ''))); return r.indexOf('ok') === 0 ? 'فتح ' + c.v : null; }
+                  case 'url': P.openUrl(String(c.v || '')); return 'رابط';
+                  case 'dial': P.dial(String(c.v || '')); return 'اتصال';
+                  case 'sms': P.sms(String(c.v || ''), String(c.t || '')); return 'SMS';
+                  case 'whatsapp': P.whatsapp(String(c.v || ''), String(c.t || '')); return 'واتساب';
+                  case 'alarm': P.alarm(parseInt(c.h, 10) || 0, parseInt(c.m, 10) || 0, String(c.t || 'أركان')); return 'منبه';
+                  case 'home': P.home(); return 'home';
+                  case 'back': P.back(); return 'back';
+                  case 'recents': P.recents(); return 'recents';
+                  case 'notifications': P.notifications(); return 'notifications';
+                  case 'scroll': P.scroll(c.v !== 'up'); return 'scroll';
+                  case 'read': return String(P.readScreen());
+                  case 'list_apps': return String(P.listApps());
+                  default: return null;
+                }
+              } catch (e) { return null; }
+            }
+
+            var NEEDS_OK = { click: 1, type: 1 };
+
+            function pump() {
+              try {
+                if (!state || !state.messages || !state.messages.length) return;
+                var m = state.messages[state.messages.length - 1];
+                if (!m || m.role !== 'assistant' || m._ph) return;
+                var txt = String(m.content || '');
+                if (txt.indexOf('[[phone:') < 0) return;
+                if (String(P.status()) !== 'on') return;
+                TAG.lastIndex = 0;
+                var c, ran = 0, blocked = false, okAll = true;
+                while ((c = TAG.exec(txt))) {
+                  var cmd;
+                  try { cmd = JSON.parse(c[1]); } catch (e) { continue; }
+                  if (!cmd || !cmd.a) continue;
+                  if (NEEDS_OK[cmd.a]) { blocked = true; continue; }
+                  if (exec(cmd) === null) { okAll = false; continue; }
+                  ran++;
+                }
+                if (ran > 0 && !blocked && okAll) m._ph = true;
+              } catch (e) {}
+            }
+            setInterval(pump, 200);
+
+            var f0 = document.getElementById('composer');
+            if (f0) f0.addEventListener('submit', function () { memo = {}; }, true);
+
+            function clean(t) {
+              return String(t || '')
+                .replace(/\[\[phone:[\s\S]*?\]\]/g, '')
+                .replace(/```[\s\S]*?```/g, ' كود ')
+                .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+                .replace(/[*_#>`~|]/g, '')
+                .replace(/[ \t]+/g, ' ')
+                .replace(/\n{2,}/g, '\n')
+                .trim()
+                .slice(0, 900);
+            }
+
+            var spokenFor = null, lastText = '', stableAt = 0;
+            function speakWatch() {
+              try {
+                if (!speaking) return;
+                if (!state || !state.messages || !state.messages.length) return;
+                var m = state.messages[state.messages.length - 1];
+                if (!m || m.role !== 'assistant') { lastText = ''; return; }
+                if (m === spokenFor) return;
+                var t = clean(m.content);
+                if (!t) return;
+                if (t !== lastText) { lastText = t; stableAt = Date.now(); return; }
+                if (state.sending) return;
+                if (Date.now() - stableAt < 900) return;
+                spokenFor = m;
+                P.speak(t);
+              } catch (e) {}
+            }
+            setInterval(speakWatch, 400);
+
+            function setMic(on) {
+              listening = on;
+              var b = document.getElementById('arkMic');
+              if (!b) return;
+              b.style.background = on ? '#e5484d' : '#333333';
+              b.style.color = on ? '#ffffff' : '#ececec';
+            }
+
+            function toggleMic() {
+              if (listening) { try { P.stopListen(); } catch (e) {} setMic(false); return; }
+              try { P.stopSpeak(); } catch (e) {}
+              var h = String(P.hasVoice() || '');
+              if (h.indexOf('perm') >= 0) { toast('اسمح للميكروفون من إعدادات التطبيق'); try { P.askMic(); } catch (e) {} return; }
+              if (h.indexOf('stt') < 0) { toast('مفيش خدمة تحويل كلام على الفون'); return; }
+              try { P.listen(); setMic(true); } catch (e) { toast('الميك مش شغال'); }
+            }
+
+            function toggleSpeak() {
+              speaking = !speaking;
+              if (!speaking) { try { P.stopSpeak(); } catch (e) {} }
+              var b = document.getElementById('arkSpk');
+              if (b) { b.style.opacity = speaking ? '1' : '.45'; b.title = speaking ? 'الرد بالصوت شغال' : 'الرد بالصوت مقفول'; }
+            }
+
+            function addBtn(id, title, svg, onClick) {
+              var send = document.getElementById('send');
+              if (!send || document.getElementById(id)) return;
+              var b = document.createElement('button');
+              b.type = 'button';
+              b.id = id;
+              b.title = title;
+              b.innerHTML = svg;
+              b.style.cssText = 'width:36px;height:36px;border-radius:50%;border:0;background:#333333;color:#ececec;display:flex;align-items:center;justify-content:center;flex:0 0 auto;margin-inline-end:6px;padding:0';
+              b.onclick = function (e) { e.preventDefault(); onClick(); };
+              send.parentNode.insertBefore(b, send);
+            }
+
+            var MIC = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V22h2v-3.08A7 7 0 0 0 19 12h-2z"/></svg>';
+            var SPK = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M3 10v4h4l5 4V6L7 10H3zm13.5 2a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
+
+            function mount() {
+              try {
+                if (!document.getElementById('arkMic')) addBtn('arkMic', 'كلّم أركان', MIC, toggleMic);
+                if (!document.getElementById('arkSpk')) addBtn('arkSpk', 'الرد بالصوت شغال', SPK, toggleSpeak);
+              } catch (e) {}
+            }
+            mount();
+            setInterval(mount, 1500);
+
+            window.__heard = function (t) {
+              setMic(false);
+              if (!t) { toast('مسمعتش حاجة، جرّب تاني'); return; }
+              var i = document.getElementById('input');
+              if (!i) return;
+              i.value = t;
+              try { i.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) {}
+              var s = document.getElementById('send');
+              if (s) s.click();
+            };
+            window.__heardPartial = function (t) {
+              var i = document.getElementById('input');
+              if (i && t) i.value = t;
+            };
+            window.__heardErr = function (code) {
+              setMic(false);
+              var m = { 1: 'مشكلة شبكة', 2: 'مشكلة في الصوت', 3: 'الصوت مش مسموع', 6: 'مفيش صوت', 7: 'مفيش كلام مسموع', 9: 'الميك مش مسموح' };
+              toast(m[code] || ('مشكلة في الميك (' + code + ')'));
+            };
+            window.__ttsReady = function () {};
+            window.__ttsErr = function () { toast('الصوت مش متاح على الفون'); };
+          })();
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/drawable/ic_fg.xml)
+          cat > phone/app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#ececec" android:pathData="M54,28 A26,26 0 1,1 54,80 A26,26 0 1,1 54,28 Z"/>
+              <path android:fillColor="#171717" android:pathData="M54,40 L66,54 L54,68 L42,54 Z"/>
+          </vector>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/mipmap-anydpi/ic_launcher.xml)
+          cat > phone/app/src/main/res/mipmap-anydpi/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0b0b0d" android:pathData="M0,0 H108 V108 H0 Z"/>
+              <path android:fillColor="#ececec" android:pathData="M54,28 A26,26 0 1,1 54,80 A26,26 0 1,1 54,28 Z"/>
+              <path android:fillColor="#171717" android:pathData="M54,40 L66,54 L54,68 L42,54 Z"/>
+          </vector>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml)
+          cat > phone/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_bg"/>
+              <foreground android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
+          EOF
+          mkdir -p phone/$(dirname app/src/main/res/values/colors.xml)
+          cat > phone/app/src/main/res/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_bg">#0b0b0d</color>
+          </resources>
+          EOF
+      - name: Build
+        working-directory: phone
+        run: gradle assembleDebug --no-daemon
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk3-${{ github.run_number }}
+          name: Arkan APK ${{ github.run_number }}
+          files: phone/app/build/outputs/apk/debug/app-debug.apk
