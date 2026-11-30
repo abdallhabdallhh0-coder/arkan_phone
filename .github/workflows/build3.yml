@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 11
-                  versionName "2.1"
+                  versionCode 13
+                  versionName "2.3"
               }
               signingConfigs {
                   debug {
@@ -1618,7 +1618,7 @@ jobs:
           public class GeminiSpeech {
               static final String BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
               static final String[] MODELS = {"gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"};
-              static final String STYLE = "";
+              static final String STYLE = "casual Egyptian Arabic, warm and friendly, natural conversational pace, like a close friend talking";
               public static volatile boolean lastAuthError = false;
               public static volatile String lastError = "";
 
@@ -1630,26 +1630,39 @@ jobs:
                   lastAuthError = false;
                   lastError = "";
                   if (key == null || key.trim().length() == 0) return null;
+                  String all = "";
                   for (int mi = 0; mi < MODELS.length; mi++) {
-                      byte[] r = once(text, key, voice, MODELS[mi]);
-                      if (r != null) return r;
-                      if (lastAuthError) return null;
-                      if (lastError.startsWith("http 4") && !lastError.equals("http 404")) return null;
+                      for (int variant = 0; variant < 3; variant++) {
+                          byte[] r = once(text, key, voice, MODELS[mi], variant);
+                          if (r != null) return r;
+                          if (lastAuthError) return null;
+                          all = all + "v" + variant + ":" + lastError + " | ";
+                      }
                   }
+                  lastError = all;
+                  if (lastError.length() > 220) lastError = lastError.substring(0, 220);
                   return null;
               }
 
-              static byte[] once(String text, String key, String voice, String model) {
+              static byte[] once(String text, String key, String voice, String model, int variant) {
                   try {
-                      JSONObject voiceCfg = new JSONObject().put("prebuiltVoiceConfig",
-                              new JSONObject().put("voiceName", voice));
+                      JSONObject part = new JSONObject().put("text", text);
+                      if (variant == 0) part.put("speechMetadata", new JSONObject().put("style", STYLE));
+
+                      JSONObject voiceCfg;
+                      if (variant == 2) {
+                          voiceCfg = new JSONObject().put("prebuiltVoiceConfig", new JSONObject().put("voiceName", voice));
+                      } else {
+                          voiceCfg = new JSONObject().put("voice", voice);
+                      }
                       JSONObject gen = new JSONObject()
                               .put("responseModalities", new JSONArray().put("AUDIO"))
                               .put("speechConfig", new JSONObject().put("voiceConfig", voiceCfg));
-                      JSONObject part = new JSONObject().put("text", STYLE + text);
+                      JSONObject content = new JSONObject()
+                              .put("role", "user")
+                              .put("parts", new JSONArray().put(part));
                       JSONObject body = new JSONObject()
-                              .put("contents", new JSONArray().put(
-                                      new JSONObject().put("parts", new JSONArray().put(part))))
+                              .put("contents", new JSONArray().put(content))
                               .put("generationConfig", gen);
 
                       HttpURLConnection c = (HttpURLConnection) new URL(BASE + model + ":generateContent").openConnection();
@@ -1664,8 +1677,22 @@ jobs:
                       o.flush();
                       o.close();
                       int code = c.getResponseCode();
-                      if (code == 400 || code == 401 || code == 403) { lastAuthError = true; lastError = "http " + code; return null; }
-                      if (code >= 400) { lastError = "http " + code; return null; }
+                      if (code >= 400) {
+                          String snip = "";
+                          try {
+                              InputStream es = c.getErrorStream();
+                              if (es != null) {
+                                  byte[] b2 = new byte[400];
+                                  int n2 = es.read(b2);
+                                  if (n2 > 0) snip = new String(b2, 0, n2, "UTF-8");
+                              }
+                          } catch (Exception e) {}
+                          snip = snip.replaceAll("\\s+", " ");
+                          if (code == 401 || code == 403) lastAuthError = true;
+                          lastError = "http" + code + " " + snip;
+                          if (lastError.length() > 140) lastError = lastError.substring(0, 140);
+                          return null;
+                      }
 
                       ByteArrayOutputStream bo = new ByteArrayOutputStream();
                       InputStream is = c.getInputStream();
@@ -1677,9 +1704,9 @@ jobs:
                       JSONObject r = new JSONObject(bo.toString("UTF-8"));
                       JSONArray cand = r.optJSONArray("candidates");
                       if (cand == null || cand.length() == 0) { lastError = "no-candidates"; return null; }
-                      JSONObject content = cand.getJSONObject(0).optJSONObject("content");
-                      if (content == null) { lastError = "no-content"; return null; }
-                      JSONArray parts = content.optJSONArray("parts");
+                      JSONObject c0 = cand.getJSONObject(0).optJSONObject("content");
+                      if (c0 == null) { lastError = "no-content"; return null; }
+                      JSONArray parts = c0.optJSONArray("parts");
                       if (parts == null) { lastError = "no-parts"; return null; }
                       for (int i = 0; i < parts.length(); i++) {
                           JSONObject inl = parts.getJSONObject(i).optJSONObject("inlineData");
