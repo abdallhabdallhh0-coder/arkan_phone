@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 19
-                  versionName "2.9"
+                  versionCode 22
+                  versionName "3.2"
               }
               signingConfigs {
                   debug {
@@ -117,6 +117,7 @@ jobs:
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagDefault|flagReportViewIds"
               android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
               android:notificationTimeout="100"
               android:description="@string/a11y_desc"/>
           EOF
@@ -192,7 +193,25 @@ jobs:
               static boolean scroll(boolean down) {
                   if (I == null) return false;
                   AccessibilityNodeInfo r = I.getRootInActiveWindow();
-                  return r != null && scrollIn(r, down);
+                  if (r != null && scrollIn(r, down)) return true;
+                  return swipe(down);
+              }
+
+              static boolean swipe(boolean down) {
+                  try {
+                      if (android.os.Build.VERSION.SDK_INT < 24) return false;
+                      android.util.DisplayMetrics dm = I.getResources().getDisplayMetrics();
+                      int w = dm.widthPixels, h = dm.heightPixels;
+                      float x = w / 2f;
+                      float from = down ? h * 0.72f : h * 0.28f;
+                      float to = down ? h * 0.28f : h * 0.72f;
+                      android.accessibilityservice.GestureDescription.Builder b = new android.accessibilityservice.GestureDescription.Builder();
+                      android.graphics.Path path = new android.graphics.Path();
+                      path.moveTo(x, from);
+                      path.lineTo(x, to);
+                      b.addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 260));
+                      return I.dispatchGesture(b.build(), null, null);
+                  } catch (Exception e) { return false; }
               }
           
               static boolean scrollIn(AccessibilityNodeInfo n, boolean down) {
@@ -676,6 +695,9 @@ jobs:
               volatile boolean prodDone = false;
               volatile boolean firstTurnChunk = false;
               volatile boolean muted = false;
+              volatile HttpURLConnection curConn = null;
+              volatile boolean cancelled = false;
+              volatile int turnGen = 0;
               volatile long tAskStart = 0;
               volatile boolean firstPlay = true;
               volatile long lastTtsMs = 0;
@@ -841,7 +863,7 @@ jobs:
                   try {
                       if (listeningNow) return;
                       if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); return; }
-                      if (busy) { toast("استنى شوية"); return; }
+                      if (busy) interruptTurn();
                       if (!looping) stopVoice();
                       if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); return; }
                       try { if (sr != null) sr.destroy(); } catch (Exception e) {}
@@ -949,6 +971,8 @@ jobs:
 
               void ask(final String text) {
                   busy = true;
+                  cancelled = false;
+                  final int myGen = ++turnGen;
                   firstTurnChunk = true;
                   muted = false;
                   firstPlay = true;
@@ -961,6 +985,7 @@ jobs:
                           if (convId == null) { toast("مش مسجل دخول، افتح أركان مرة"); return; }
                           String body = new JSONObject().put("content", text).put("stream", true).put("phone", true).toString();
                           HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/conversations/" + convId + "/messages").openConnection();
+                          curConn = c;
                           c.setRequestMethod("POST");
                           c.setConnectTimeout(15000);
                           c.setReadTimeout(180000);
@@ -979,17 +1004,18 @@ jobs:
                           int spoken = 0;
                           String line;
                           while ((line = r.readLine()) != null) {
+                              boolean stale = myGen != turnGen;
                               line = line.trim();
                               if (line.length() == 0) continue;
                               try {
                                   JSONObject o2 = new JSONObject(line);
-                                  if (o2.has("error")) { toast(String.valueOf(o2.opt("error"))); break; }
-                                  if (o2.has("t")) {
+                                  if (o2.has("error")) { if (!stale) toast(String.valueOf(o2.opt("error"))); break; }
+                                  if (o2.has("t") && !stale) {
                                       acc += o2.optString("t");
                                       if (acc.indexOf("[[phone:") >= 0) {
                                           try {
                                               String plain = TAG.matcher(acc).replaceAll("").trim();
-                                              if (plain.length() <= 30) muted = true;
+                                              if (plain.length() <= 60) muted = true;
                                           } catch (Exception e) {}
                                       }
                                       scanned = runTags(acc, scanned);
@@ -998,12 +1024,15 @@ jobs:
                               } catch (Exception e) {}
                           }
                           r.close();
-                          runTags(acc, scanned);
-                          if (!muted) speakUpTo(acc, spoken, true);
+                          if (myGen == turnGen) {
+                              runTags(acc, scanned);
+                              if (!muted) speakUpTo(acc, spoken, true);
+                          }
                       } catch (Exception e) {
-                          toast("مشكلة في الاتصال");
+                          if (myGen == turnGen) toast("مشكلة في الاتصال");
                       } finally {
-                          busy = false;
+                          if (myGen == turnGen) busy = false;
+                          try { curConn = null; } catch (Exception e) {}
                           if (looping) maybeRestart();
                       }
                   } }).start();
@@ -1057,21 +1086,74 @@ jobs:
                   try { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); } catch (Exception e) {}
               }
 
-              void openApp(String name) {
+              static final String[][] APP_ALIAS = {
+                  {"تيك توك","tiktok"},{"تيكتوك","tiktok"},{"tik tok","tiktok"},{"tikto","tiktok"},
+                  {"فيسبوك","facebook"},{"فيس بوك","facebook"},{"faceboo","facebook"},
+                  {"واتساب","whatsapp"},{"واتس اب","whatsapp"},
+                  {"يوتيوب","youtube"},{"يوتوب","youtube"},
+                  {"انستجرام","instagram"},{"إنستجرام","instagram"},{"انستقرام","instagram"},{"انستا","instagram"},
+                  {"تليجرام","telegram"},{"تلجرام","telegram"},{"تليقرام","telegram"},
+                  {"سناب","snapchat"},{"سناب شات","snapchat"},
+                  {"تويتر","twitter"},{"اكس","twitter"},
+                  {"كروم","chrome"},{"سبوتيفاي","spotify"},{"نتفليكس","netflix"},
+                  {"جيميل","gmail"},{"الخرايط","maps"},{"خرايط","maps"},{"ماب","maps"},
+                  {"الكاميرا","camera"},{"كاميرا","camera"},
+                  {"المعرض","gallery"},{"الصور","photos"},
+                  {"الاعدادات","settings"},{"اعدادات","settings"},{"ضبط","settings"},
+                  {"الرسايل","messages"},{"الرسائل","messages"},
+                  {"الهاتف","phone"},{"الاتصال","dialer"},{"التليفون","phone"},
+                  {"الحاسبة","calculator"},{"شاهد","shahid"},{"امازون","amazon"},{"فيسبوك ماسنجر","messenger"},{"ماسنجر","messenger"}
+              };
+
+              static final String[][] APP_PKG = {
+                  {"tiktok","com.zhiliaoapp.musically,com.ss.android.ugc.trill,com.ss.android.ugc.aweme"},
+                  {"facebook","com.facebook.katana"},{"messenger","com.facebook.orca"},
+                  {"whatsapp","com.whatsapp"},{"youtube","com.google.android.youtube"},
+                  {"instagram","com.instagram.android"},{"telegram","org.telegram.messenger"},
+                  {"snapchat","com.snapchat.android"},{"twitter","com.twitter.android"},
+                  {"chrome","com.android.chrome"},{"spotify","com.spotify.music"},
+                  {"netflix","com.netflix.mediaclient"},{"gmail","com.google.android.gm"},
+                  {"maps","com.google.android.apps.maps"},{"camera","com.google.android.GoogleCamera,com.sec.android.app.camera,com.android.camera"},
+                  {"gallery","com.google.android.apps.photos,com.sec.android.gallery3d"},
+                  {"photos","com.google.android.apps.photos"},
+                  {"settings","com.android.settings"},{"messages","com.google.android.apps.messaging,com.samsung.android.messaging"},
+                  {"phone","com.google.android.dialer,com.samsung.android.dialer,com.android.dialer"},
+                  {"dialer","com.google.android.dialer,com.samsung.android.dialer,com.android.dialer"},
+                  {"calculator","com.google.android.calculator,com.sec.android.app.popupcalculator"},
+                  {"shahid","com.shahid.mobile"},{"amazon","com.amazon.mShop.android.shopping"}
+              };
+
+              static String appKey(String name) {
+                  String w = name == null ? "" : name.toLowerCase().trim();
+                  for (int i = 0; i < APP_ALIAS.length; i++) if (APP_ALIAS[i][0].equals(w)) return APP_ALIAS[i][1];
+                  for (int i = 0; i < APP_ALIAS.length; i++) if (w.indexOf(APP_ALIAS[i][0]) >= 0) return APP_ALIAS[i][1];
+                  return w;
+              }
+
+              boolean openApp(String name) {
                   try {
                       PackageManager pm = getPackageManager();
+                      String key = appKey(name);
+                      for (int i = 0; i < APP_PKG.length; i++) {
+                          if (!APP_PKG[i][0].equals(key)) continue;
+                          String[] ps = APP_PKG[i][1].split(",");
+                          for (int j = 0; j < ps.length; j++) {
+                              Intent i2 = pm.getLaunchIntentForPackage(ps[j].trim());
+                              if (i2 != null) { go(i2); return true; }
+                          }
+                      }
                       Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
                       List<ResolveInfo> l = pm.queryIntentActivities(q, 0);
-                      String w = name.toLowerCase().trim();
                       for (ResolveInfo r : l) {
                           String label = String.valueOf(r.loadLabel(pm)).toLowerCase();
                           String pkg = r.activityInfo.packageName.toLowerCase();
-                          if (label.equals(w) || pkg.equals(w) || label.contains(w)) {
-                              Intent i = pm.getLaunchIntentForPackage(r.activityInfo.packageName);
-                              if (i != null) { go(i); return; }
+                          if (label.equals(key) || pkg.equals(key) || label.contains(key) || pkg.contains(key)) {
+                              Intent i3 = pm.getLaunchIntentForPackage(r.activityInfo.packageName);
+                              if (i3 != null) { go(i3); return true; }
                           }
                       }
                   } catch (Exception e) {}
+                  return false;
               }
 
               static final java.util.HashSet<String> RISKY = new java.util.HashSet<String>(
@@ -1125,7 +1207,7 @@ jobs:
               void exec(JSONObject c) {
                   String a = c.optString("a");
                   try {
-                      if (a.equals("open_app")) { openApp(c.optString("v")); try { Thread.sleep(1400); } catch (Exception e) {} }
+                      if (a.equals("open_app")) { boolean ok = openApp(c.optString("v")); try { Thread.sleep(1400); } catch (Exception e) {} if (!ok) toast("\u0645\u0634 \u0644\u0627\u0642\u064a \u062a\u0637\u0628\u064a\u0642 \u0628\u0627\u0644\u0627\u0633\u0645 \u062f\u0647"); }
                       else if (a.equals("url")) go(new Intent(Intent.ACTION_VIEW, Uri.parse(c.optString("v"))));
                       else if (a.equals("dial")) go(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + c.optString("v"))));
                       else if (a.equals("sms")) { Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + c.optString("v"))); i.putExtra("sms_body", c.optString("t")); go(i); }
@@ -1171,8 +1253,8 @@ jobs:
                   List<String> out = new ArrayList<String>();
                   String s = t == null ? "" : t.trim();
                   while (s.length() > 110) {
-                      int cut = s.lastIndexOf(' ', 110);
-                      if (cut < 40) cut = 110;
+                      int cut = s.lastIndexOf(' ', 60);
+                      if (cut < 25) cut = 60;
                       out.add(s.substring(0, cut).trim());
                       s = s.substring(cut).trim();
                   }
@@ -1249,7 +1331,7 @@ jobs:
                                   continue;
                               }
                               Clip c = null;
-                              try { c = fetchNeural(t, first); } catch (Exception e) { c = null; }
+                              try { c = fetchNeural(t, true); } catch (Exception e) { c = null; }
                               first = false;
                               if (c == null) c = new Clip(null, null, t);
                               synchronized (cq) { cq.add(c); }
@@ -1360,6 +1442,11 @@ jobs:
                       mp = null;
                       if (f != null) { try { f.delete(); } catch (Exception e) {} }
                   }
+              }
+
+              void interruptTurn() {
+                  cancelled = true;
+                  stopVoice();
               }
 
               void stopVoice() {
