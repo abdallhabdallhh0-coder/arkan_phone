@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 16
-                  versionName "2.6"
+                  versionCode 18
+                  versionName "2.8"
               }
               signingConfigs {
                   debug {
@@ -566,8 +566,22 @@ jobs:
                   super.onDestroy();
               }
 
+              long lastBack = 0;
+
               @Override public void onBackPressed() {
-                  if (w.canGoBack()) w.goBack(); else super.onBackPressed();
+                  if (w != null && w.canGoBack()) { w.goBack(); return; }
+                  if (w == null) { moveTaskToBack(true); return; }
+                  try {
+                      w.evaluateJavascript("(function(){try{return (window.__arkanBack&&window.__arkanBack())||'no'}catch(e){return 'no'}})()", new ValueCallback<String>() {
+                          @Override public void onReceiveValue(String v) {
+                              if (v != null && v.indexOf("handled") >= 0) return;
+                              long now = System.currentTimeMillis();
+                              if (now - lastBack < 2500) { moveTaskToBack(true); return; }
+                              lastBack = now;
+                              try { android.widget.Toast.makeText(MainActivity.this, "\u062f\u0648\u0633 \u0631\u062c\u0648\u0639 \u062a\u0627\u0646\u064a \u0639\u0634\u0627\u0646 \u062a\u0637\u0644\u0639 \u0645\u0646 \u0623\u0631\u0643\u0627\u0646", android.widget.Toast.LENGTH_SHORT).show(); } catch (Exception e) {}
+                          }
+                      });
+                  } catch (Exception e) { moveTaskToBack(true); }
               }
           }
           EOF
@@ -1166,10 +1180,10 @@ jobs:
                               firstTurnChunk = false;
                               long tNow = System.currentTimeMillis() - tAskStart;
                               toast("نص: " + String.format(java.util.Locale.US, "%.1f", tNow / 1000.0) + "ث");
-                              if (parts.size() > 0 && parts.get(0).length() > 30) {
+                              if (parts.size() > 0 && parts.get(0).length() > 18) {
                                   String head = parts.get(0);
-                                  int cut = head.lastIndexOf(' ', 30);
-                                  if (cut < 12) cut = 30;
+                                  int cut = head.lastIndexOf(' ', 18);
+                                  if (cut < 8) cut = 18;
                                   String h = head.substring(0, cut).trim();
                                   String rest = head.substring(cut).trim();
                                   List<String> np = new ArrayList<String>();
@@ -1193,7 +1207,7 @@ jobs:
                   if (key != null && key.trim().length() > 0) {
                       byte[] a = null;
                       long t0 = System.currentTimeMillis();
-                      try { a = GeminiSpeech.speak(text, key, "Leda", false); } catch (Exception e) { a = null; }
+                      try { a = GeminiSpeech.speak(text, key, "Leda", liteFirst); } catch (Exception e) { a = null; }
                       lastTtsMs = System.currentTimeMillis() - t0;
                       if (a != null && a.length > 1000) return new Clip(a, ".wav", text);
                       if (GeminiSpeech.lastAuthError) {
@@ -1925,6 +1939,20 @@ jobs:
           EOF
           mkdir -p phone/app/src/main/assets
           cat > phone/app/src/main/assets/inject.js <<'EOF'
+          /* native back: one step inside the app instead of closing it */
+          window.__arkanBack = function () {
+            try {
+              var sb = document.querySelector('#sidebar');
+              if (sb && sb.classList.contains('open')) { sb.classList.remove('open'); return 'handled'; }
+              var msgs = document.querySelector('#messages');
+              if (msgs && msgs.children && msgs.children.length > 0) {
+                if (sb) sb.classList.add('open');
+                return 'handled';
+              }
+            } catch (e) {}
+            return 'no';
+          };
+
           (function () {
             var P = window.ArkanPhone;
             if (!P) return;
