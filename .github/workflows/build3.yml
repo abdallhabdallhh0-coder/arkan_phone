@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 23
-                  versionName "3.3"
+                  versionCode 26
+                  versionName "3.6"
               }
               signingConfigs {
                   debug {
@@ -333,6 +333,17 @@ jobs:
               @JavascriptInterface public boolean clickText(String t) { return ArkanService.click(t); }
               @JavascriptInterface public boolean typeText(String t) { return ArkanService.type(t); }
               @JavascriptInterface public boolean scroll(boolean down) { return ArkanService.scroll(down); }
+              @JavascriptInterface public void vol(String v) {
+                  try {
+                      android.media.AudioManager am = (android.media.AudioManager) c.getSystemService(android.content.Context.AUDIO_SERVICE);
+                      if (am == null) return;
+                      int dir = "down".equals(v) ? android.media.AudioManager.ADJUST_LOWER
+                              : "mute".equals(v) ? android.media.AudioManager.ADJUST_TOGGLE_MUTE
+                              : android.media.AudioManager.ADJUST_RAISE;
+                      am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, android.media.AudioManager.FLAG_SHOW_UI);
+                  } catch (Exception e) {}
+              }
+
               @JavascriptInterface public String readScreen() { return ArkanService.read(); }
 
               @JavascriptInterface public String hasVoice() {
@@ -675,6 +686,7 @@ jobs:
               AudioManager am = null;
               android.media.AudioFocusRequest afr = null;
               boolean hasFocus = false;
+              long listenStart = 0;
               final AudioManager.OnAudioFocusChangeListener focusLis = new AudioManager.OnAudioFocusChangeListener() { public void onAudioFocusChange(int f) {} };
               volatile int qCount = 0;
               volatile int qDone = 0;
@@ -884,6 +896,8 @@ jobs:
                                   float a = (v + 2f) / 12f;
                                   if (a < 0f) a = 0f;
                                   if (a > 1f) a = 1f;
+                                  if (System.currentTimeMillis() - listenStart < 350) return;
+                                  if (a < 0.28f) { rmsLevel = 0f; return; }
                                   rmsLevel = a;
                                   startShake();
                               }
@@ -924,6 +938,7 @@ jobs:
                       rmsLevel = 0f;
                       paint(true);
                       startShake();
+                      listenStart = System.currentTimeMillis();
                       sr.startListening(i);
                   } catch (Exception e) { listeningNow = false; paint(false); toast("الميك مش شغال"); }
               }
@@ -1234,6 +1249,15 @@ jobs:
                       else if (a.equals("click")) ArkanService.click(c.optString("v"));
                       else if (a.equals("type")) ArkanService.type(c.optString("v"));
                       else if (a.equals("scroll")) ArkanService.scroll(!"up".equals(c.optString("v")));
+                      else if (a.equals("close")) { looping = false; try { if (sr != null) sr.stopListening(); } catch (Exception e) {} stopVoice(); focusOff(); stopSelf(); }
+                      else if (a.equals("vol")) {
+                          if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                          if (am != null) {
+                              String vv = c.optString("v");
+                              int dir = "down".equals(vv) ? AudioManager.ADJUST_LOWER : "mute".equals(vv) ? AudioManager.ADJUST_TOGGLE_MUTE : AudioManager.ADJUST_RAISE;
+                              am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
+                          }
+                      }
                   } catch (Exception e) {}
               }
 
