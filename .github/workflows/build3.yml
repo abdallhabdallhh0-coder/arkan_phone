@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 56
-                  versionName "6.7"
+                  versionCode 57
+                  versionName "6.8"
               }
               signingConfigs {
                   debug {
@@ -1269,6 +1269,22 @@ jobs:
                   } catch (Exception e) {}
               }
 
+              void setTouchThrough(final boolean through) {
+                  try {
+                      ui.post(new Runnable() {
+                          public void run() {
+                              try {
+                                  if (bubble == null || wm == null || lp == null) return;
+                                  if (through) lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                                  else lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                                  wm.updateViewLayout(bubble, lp);
+                              } catch (Exception e) {}
+                          }
+                      });
+                      if (through) { try { Thread.sleep(90); } catch (Exception e) {} }
+                  } catch (Exception e) {}
+              }
+
               final Runnable shakeTick = new Runnable() {
                   public void run() {
                       try {
@@ -2044,7 +2060,7 @@ jobs:
 
               JSONObject alt(String a, boolean ok, String ev, String err, String sigBefore) {
                   if (!ok) return res(a, false, "", err);
-                  if (ArkanService.waitSig(sigBefore, 1800)) return res(a, true, ev, null);
+                  if (ArkanService.waitSig(sigBefore, 2600)) return res(a, true, ev, null);
                   return res(a, false, "pkg=" + ArkanService.pkg(), err);
               }
 
@@ -2151,6 +2167,7 @@ jobs:
                   String pkgBefore = ArkanService.pkg();
                   String sigBefore = ArkanService.sig();
                   String want = c.optString("p");
+                  setTouchThrough(true);
                   try {
                       if (want.length() > 0 && !a.equals("open_app") && !a.equals("home") && !a.equals("close") && !a.equals("vol")) {
                           if (!ArkanService.isForeground(want)) return res(a, false, "pkg=" + pkgBefore, "ACTIVE_PKG_MISMATCH");
@@ -2216,7 +2233,7 @@ jobs:
                       if (a.equals("click")) {
                           String txt = c.optString("v");
                           if (!ArkanService.click(txt)) return res(a, false, "pkg=" + pkgBefore, "ELEMENT_NOT_FOUND");
-                          if (ArkanService.waitSig(sigBefore, 1800)) return res(a, true, "pkg=" + ArkanService.pkg(), null);
+                          if (ArkanService.waitSig(sigBefore, 2600)) return res(a, true, "pkg=" + ArkanService.pkg(), null);
                           return res(a, false, "pkg=" + ArkanService.pkg(), "CLICK_NO_EFFECT");
                       }
                       if (a.equals("type")) {
@@ -2267,7 +2284,9 @@ jobs:
                       }
                       if (a.equals("enter")) {
                           boolean ok = ArkanService.imeEnter();
-                          return res(a, ok, "pkg=" + ArkanService.pkg(), ok ? null : "ENTER_FAILED");
+                          if (ok) return res(a, true, "pkg=" + ArkanService.pkg(), null);
+                          if (ArkanService.waitSig(sigBefore, 1200)) return res(a, true, "results_after_type", null);
+                          return res(a, false, "pkg=" + ArkanService.pkg(), "ENTER_FAILED");
                       }
                       if (a.equals("vol")) {
                           if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -2280,6 +2299,8 @@ jobs:
                       return res(a, false, "", "UNKNOWN_ACTION");
                   } catch (Exception e) {
                       return res(a, false, "pkg=" + pkgBefore, String.valueOf(e.getMessage()));
+                  } finally {
+                      setTouchThrough(false);
                   }
               }
 
