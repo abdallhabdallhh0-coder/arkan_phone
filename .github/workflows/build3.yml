@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 54
-                  versionName "6.5"
+                  versionCode 55
+                  versionName "6.6"
               }
               signingConfigs {
                   debug {
@@ -1030,6 +1030,10 @@ jobs:
               volatile long tAskStart = 0;
               volatile boolean firstPlay = true;
               volatile long lastTtsMs = 0;
+              volatile long tTurnStart = 0;
+              volatile long tFirstChunkMs = 0;
+              volatile long tTotalMs = 0;
+              volatile int stepCount = 0;
               final Handler ui = new Handler(Looper.getMainLooper());
 
               @Override public IBinder onBind(Intent i) { return null; }
@@ -1364,6 +1368,7 @@ jobs:
                                   if (voiceCmd) {
                                       if (!vcAccept(t)) { vcLog("skip: " + t); if (looping) maybeRestart(); return; }
                                       vcLog("cmd: " + t);
+                                      lastCmd = t;
                                       vcFails = 0;
                                   }
                                   if (tryLocal(t)) { if (looping) maybeRestart(); return; }
@@ -1478,8 +1483,19 @@ jobs:
                   muted = false;
                   firstPlay = true;
                   tAskStart = System.currentTimeMillis();
+                  if (depth == 0) { tTurnStart = tAskStart; tFirstChunkMs = 0; tTotalMs = 0; stepCount = 0; }
                   pendingCmd = null; pendingDesc = ""; setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
                   stopVoice();
+                  try {
+                      ui.postDelayed(new Runnable() { public void run() {
+                          try {
+                              if (myGen == turnGen && busy) {
+                                  vcLog("turn slow >30s");
+                                  copyReport("\u0627\u0644\u0637\u0644\u0628 \u0648\u0627\u0642\u0641 \u0645\u0646 30 \u062b\u0627\u0646\u064a\u0629\u060c \u0627\u0644\u062a\u0641\u0627\u0635\u064a\u0644 \u0627\u062a\u0646\u0633\u062e\u062a");
+                              }
+                          } catch (Exception e) {}
+                      } }, 30000);
+                  } catch (Exception e) {}
                   new Thread(new Runnable() { public void run() {
                       try {
                           if (depth == 0 && curRootKey != null && curRootKey.length() > 3) {
@@ -1536,6 +1552,7 @@ jobs:
                                   JSONObject o2 = new JSONObject(line);
                                   if (o2.has("error")) { if (!stale) toast(String.valueOf(o2.opt("error"))); break; }
                                   if (o2.has("t") && !stale) {
+                                      if (tFirstChunkMs == 0) tFirstChunkMs = System.currentTimeMillis() - tTurnStart;
                                       acc += o2.optString("t");
                                       if (acc.indexOf("[[phone:") >= 0) {
                                           try {
@@ -1558,6 +1575,7 @@ jobs:
                       } finally {
                           if (myGen == turnGen) {
                               busy = false;
+                              tTotalMs = System.currentTimeMillis() - tTurnStart;
                               try { curConn = null; } catch (Exception e) {}
                               boolean cont = hadCmd && depth < 7;
                               if (!cont && curRootKey != null && curRootKey.length() > 3 && hadCmd && !hardFail && recipe.size() > 0) saveRecipe(curRootKey);
@@ -1616,8 +1634,10 @@ jobs:
                           try {
                               JSONObject cj = new JSONObject(m.group(1));
                               if (!RISKY.contains(cj.optString("a"))) recipe.add(cj.toString());
+                              lastTag = cj.toString();
                               run(cj);
                               hadCmd = true;
+                              stepCount++;
                               n++;
                           } catch (Exception e) {}
                           pos = m.end();
@@ -1731,13 +1751,7 @@ jobs:
                           return true;
                       }
                       if (n.contains("\u0627\u0646\u0633\u062e \u0627\u0644\u062a\u0642\u0631\u064a\u0631") || n.equals("\u0627\u0644\u062a\u0642\u0631\u064a\u0631") || n.contains("\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0635\u0648\u062a")) {
-                          try {
-                              StringBuilder sb2 = new StringBuilder();
-                              synchronized (vcLogList) { for (int i = 0; i < vcLogList.size(); i++) sb2.append(vcLogList.get(i)).append("\n"); }
-                              android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                              cm.setPrimaryClip(android.content.ClipData.newPlainText("arkan", sb2.toString()));
-                              toast("\u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u062a\u0646\u0633\u062e");
-                          } catch (Exception e) { toast("\u0645\u0634 \u0642\u0627\u062f\u0631 \u0623\u0646\u0633\u062e"); }
+                          copyReport("\u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u062a\u0646\u0633\u062e");
                           return true;
                       }
                       if (n.equals("\u0627\u0628\u062d\u062b") || n.equals("\u0628\u062d\u062b") || n.equals("\u062f\u0648\u0631") || n.equals("\u062f\u0648\u0631 \u064a\u0627 \u0623\u0631\u0643\u0627\u0646") || n.equals("\u062f\u0648\u0631 \u064a\u0627 \u0627\u0631\u0643\u0627\u0646")) {
@@ -1821,6 +1835,28 @@ jobs:
                   return false;
               }
 
+              static final String[] SEND_WORDS = {
+                  "\u0627\u0631\u0633\u0627\u0644", "\u0627\u0628\u0639\u062a", "\u0628\u0639\u062a", "send",
+                  "\u0646\u0634\u0631", "post", "\u0645\u0634\u0627\u0631\u0643\u0647", "\u0634\u0627\u0631\u0643", "share", "publish",
+                  "\u062d\u0630\u0641", "delete", "\u0645\u0633\u062d", "remove", "\u062d\u0638\u0631", "block",
+                  "\u0627\u0628\u0644\u0627\u063a", "report", "\u0627\u062a\u0635\u0627\u0644", "call"
+              };
+
+              boolean sendLike(String txt) {
+                  try {
+                      if (txt == null) return false;
+                      String n = ArkanService.normAr(txt.toLowerCase().trim());
+                      if (n.length() == 0) return false;
+                      for (int i = 0; i < SEND_WORDS.length; i++) {
+                          String w = ArkanService.normAr(SEND_WORDS[i]);
+                          if (w.length() < 2) continue;
+                          if (n.equals(w) || n.startsWith(w + " ")) return true;
+                          if (w.length() >= 4 && n.contains(w)) return true;
+                      }
+                  } catch (Exception e) {}
+                  return false;
+              }
+
               static final java.util.HashSet<String> RISKY = new java.util.HashSet<String>(
                       java.util.Arrays.asList("sms", "whatsapp", "url", "dial", "exit"));
 
@@ -1843,10 +1879,15 @@ jobs:
               void run(JSONObject c) {
                   String a = c.optString("a");
                   if (a.length() == 0) return;
+                  if (a.equals("click") && sendLike(c.optString("v"))) { confirm(c, "\u0647\u064a\u0628\u0639\u062a/\u064a\u0646\u0634\u0631: " + c.optString("v")); return; }
                   if (!RISKY.contains(a)) { execWithRecovery(c); return; }
+                  confirm(c, describe(c));
+              }
+
+              void confirm(final JSONObject c, String desc) {
                   pendingCmd = c;
                   pendingAt = System.currentTimeMillis();
-                  pendingDesc = describe(c);
+                  pendingDesc = desc;
                   setBubbleText("\u25c6 \u0645\u0648\u0627\u0641\u0642\u061f");
                   toast(pendingDesc + " \u2014 \u062f\u0648\u0633 \u0639\u0644\u0649 \u0627\u0644\u062f\u0627\u064a\u0631\u0629 \u0639\u0634\u0627\u0646 \u0645\u0648\u0627\u0641\u0642");
                   ui.postDelayed(new Runnable() { public void run() {
@@ -1910,6 +1951,8 @@ jobs:
               }
 
               java.util.HashMap<String,Integer> loopSeen = new java.util.HashMap<String,Integer>();
+              volatile String lastCmd = "";
+              volatile String lastTag = "";
               volatile String failLine = "";
               volatile boolean hardFail = false;
 
@@ -1937,10 +1980,43 @@ jobs:
                   {"@A13", "\u0627\u0644\u0623\u0645\u0631 \u0641\u0634\u0644"}
               };
 
+              String buildReport() {
+                  StringBuilder sb2 = new StringBuilder();
+                  try {
+                      sb2.append("mode=").append(voiceCmd ? "voice" : "normal").append(" pkg=").append(ArkanService.pkg()).append("\n");
+                      if (lastCmd.length() > 0) sb2.append("lastCmd: ").append(lastCmd).append("\n");
+                      if (lastTag.length() > 0) sb2.append("lastTag: ").append(lastTag).append("\n");
+                      if (failLine.length() > 0) sb2.append("fail: ").append(failLine).append("\n");
+                      sb2.append("timing: first=").append(tFirstChunkMs).append("ms total=").append(tTotalMs).append("ms steps=").append(stepCount).append("\n---\n");
+                  } catch (Exception e2) {}
+                  try { if (stepLog.length() > 0) sb2.append(stepLog).append("\n---\n"); } catch (Exception e2) {}
+                  synchronized (vcLogList) { for (int i = 0; i < vcLogList.size(); i++) sb2.append(vcLogList.get(i)).append("\n"); }
+                  return sb2.toString();
+              }
+
+              void copyReport(String msg) {
+                  try {
+                      android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                      cm.setPrimaryClip(android.content.ClipData.newPlainText("arkan", buildReport()));
+                      toast(msg);
+                  } catch (Exception e) { toast("\u0645\u0634 \u0642\u0627\u062f\u0631 \u0623\u0646\u0633\u062e"); }
+              }
+
               String failText(String code) {
                   String k = failReason(code);
                   for (int i = 0; i < FAIL_TXT.length; i++) if (FAIL_TXT[i][0].equals(k)) return FAIL_TXT[i][1];
                   return FAIL_TXT[FAIL_TXT.length - 1][1];
+              }
+
+              String failDetail(String a, String v, String err) {
+                  String e = err == null ? "" : err;
+                  String base = failText(e);
+                  try {
+                      if (v != null && v.length() > 0 && (e.equals("ELEMENT_NOT_FOUND") || e.equals("CLICK_NO_EFFECT") || e.equals("SCREEN_UNCHANGED") || e.equals("TEXT_NOT_VISIBLE")))
+                          base = base + " (" + v + ")";
+                      if (e.length() > 0 && failReason(e).equals("@A13")) base = base + " [" + a + " " + e + "]";
+                  } catch (Exception ex) {}
+                  return base;
               }
 
               boolean retryable(String a, String err) {
@@ -2015,9 +2091,10 @@ jobs:
                   if (cnt != null && cnt.intValue() >= 2) {
                       JSONObject r0 = res(a, false, "", "LOOP_BLOCKED");
                       noteResult(r0);
-                      failLine = failText("LOOP_BLOCKED");
+                      failLine = failDetail(a, v, "LOOP_BLOCKED");
                       hardFail = true;
                       toast(failLine);
+                      copyReport(failLine + " \u2014 \u0627\u0644\u062a\u0641\u0627\u0635\u064a\u0644 \u0627\u062a\u0646\u0633\u062e\u062a\u060c \u0627\u0644\u0635\u0642\u0647\u0627 \u0644\u064a\u0647\u0646\u0627");
                       return r0;
                   }
                   JSONObject r = exec(c);
@@ -2047,9 +2124,10 @@ jobs:
                   if (cnt == null) loopSeen.put(guard, Integer.valueOf(1));
                   else loopSeen.put(guard, Integer.valueOf(cnt.intValue() + 1));
                   if (tries > 0) {
-                      failLine = failText(err);
+                      failLine = failDetail(a, v, err);
                       hardFail = true;
                       toast(failLine);
+                      copyReport(failLine + " \u2014 \u0627\u0644\u062a\u0641\u0627\u0635\u064a\u0644 \u0627\u062a\u0646\u0633\u062e\u062a\u060c \u0627\u0644\u0635\u0642\u0647\u0627 \u0644\u064a\u0647\u0646\u0627");
                   }
                   return r;
               }
@@ -2414,7 +2492,7 @@ jobs:
               static final String[] VC_KEYS = {
                   "\u0627\u0641\u062a\u062d", "\u0627\u0642\u0641\u0644", "\u0627\u0646\u0632\u0644", "\u0627\u0637\u0644\u0639", "\u0641\u0648\u0642", "\u062a\u062d\u062a", "\u062f\u0648\u0633", "\u0627\u0636\u063a\u0637", "\u0627\u0643\u062a\u0628", "\u0627\u0628\u0639\u062a",
                   "\u062f\u0648\u0631", "\u0627\u0628\u062d\u062b", "\u0634\u063a\u0644", "\u0648\u0642\u0641", "\u0627\u0631\u062c\u0639", "\u0627\u0644\u0631\u0626\u064a\u0633\u064a\u0629", "\u0627\u0644\u062a\u0637\u0628\u064a\u0642\u0627\u062a", "\u0643\u0644\u0645", "\u0627\u062a\u0635\u0644", "\u0635\u0648\u062a",
-                  "\u0627\u0633\u0643\u062a", "\u0627\u0642\u0631\u0627", "\u0634\u0648\u0641", "\u0635\u0648\u0631", "\u0633\u0643\u0631\u0648\u0644", "\u064a\u0627 \u0627\u0631\u0643\u0627\u0646"
+                  "\u0627\u0633\u0643\u062a", "\u0627\u0642\u0631\u0627", "\u0627\u0646\u0633\u062e", "\u062a\u0642\u0631\u064a\u0631", "\u0634\u0648\u0641", "\u0635\u0648\u0631", "\u0633\u0643\u0631\u0648\u0644", "\u064a\u0627 \u0627\u0631\u0643\u0627\u0646"
               };
 
               void vcLog(String line) {
@@ -2533,6 +2611,7 @@ jobs:
                       o.put("looping", looping);
                       o.put("audioFocusHeld", hasFocus);
                       o.put("rmsMax", Math.round(vcRmsMax * 100) / 100.0);
+                      o.put("timing", "first=" + tFirstChunkMs + "ms total=" + tTotalMs + "ms steps=" + stepCount);
                       if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
                       if (am != null) {
                           o.put("mediaVol", am.getStreamVolume(AudioManager.STREAM_MUSIC));
