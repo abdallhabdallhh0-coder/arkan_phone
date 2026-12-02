@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 36
-                  versionName "4.6"
+                  versionCode 40
+                  versionName "5.0"
               }
               signingConfigs {
                   debug {
@@ -166,17 +166,59 @@ jobs:
                   for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), sb, d + 1);
               }
 
-              static boolean click(String text) {
-                  if (I == null) return false;
-                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
-                  if (r == null) return false;
-                  List<AccessibilityNodeInfo> l = r.findAccessibilityNodeInfosByText(text);
+              static String normAr(String s) {
+                  if (s == null) return "";
+                  String n = s.replace('\u0623', '\u0627').replace('\u0625', '\u0627').replace('\u0622', '\u0627')
+                             .replace('\u0629', '\u0647').replace('\u0649', '\u064a');
+                  n = n.replaceAll("[\\u064B-\\u0652\\u0640]", "");
+                  return n.replaceAll("\\s+", " ").trim().toLowerCase();
+              }
+
+              static boolean clickAny(List<AccessibilityNodeInfo> l) {
+                  if (l == null) return false;
                   for (AccessibilityNodeInfo n : l) {
                       AccessibilityNodeInfo p = n;
                       while (p != null && !p.isClickable()) p = p.getParent();
                       if (p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
                   }
                   return false;
+              }
+
+              static AccessibilityNodeInfo findFuzzy(AccessibilityNodeInfo n, String nt, int depth) {
+                  if (n == null || depth > 30) return null;
+                  String t = "";
+                  try { CharSequence c = n.getText(); if (c == null) c = n.getContentDescription(); if (c != null) t = c.toString(); } catch (Exception e) {}
+                  AccessibilityNodeInfo best = null;
+                  if (t.length() > 0) {
+                      String nn = normAr(t);
+                      if (nn.length() >= nt.length() && nn.indexOf(nt) >= 0) best = n;
+                  }
+                  for (int i = 0; i < n.getChildCount(); i++) {
+                      AccessibilityNodeInfo c = findFuzzy(n.getChild(i), nt, depth + 1);
+                      if (c == null) continue;
+                      if (best == null) best = c;
+                      else {
+                          String b1 = "", b2 = "";
+                          try { CharSequence q = best.getText(); if (q == null) q = best.getContentDescription(); if (q != null) b1 = q.toString(); } catch (Exception e) {}
+                          try { CharSequence q = c.getText(); if (q == null) q = c.getContentDescription(); if (q != null) b2 = q.toString(); } catch (Exception e) {}
+                          if (b2.length() < b1.length()) best = c;
+                      }
+                  }
+                  return best;
+              }
+
+              static boolean click(String text) {
+                  if (I == null || text == null || text.trim().length() == 0) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return false;
+                  if (clickAny(r.findAccessibilityNodeInfosByText(text))) return true;
+                  String nt = normAr(text);
+                  if (nt.length() < 2) return false;
+                  AccessibilityNodeInfo f = findFuzzy(r, nt, 0);
+                  if (f == null) return false;
+                  AccessibilityNodeInfo p = f;
+                  while (p != null && !p.isClickable()) p = p.getParent();
+                  return p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
               }
 
               static boolean type(String text) {
@@ -1084,20 +1126,8 @@ jobs:
                   ui.post(shakeTick);
               }
 
-              void startListen() {
-                  try {
-                      if (listeningNow) return;
-                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); return; }
-                      if (busy) interruptTurn();
-                      if (!looping) stopVoice();
-                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); return; }
-                      if (!voiceCmd) focusOn();
-                      try { if (sr != null) sr.destroy(); } catch (Exception e) {}
-                      sr = null;
-                      gotResult = false;
-                      {
-                          sr = SpeechRecognizer.createSpeechRecognizer(this);
-                          sr.setRecognitionListener(new RecognitionListener() {
+              RecognitionListener makeListener() {
+                  return new RecognitionListener() {
                               public void onReadyForSpeech(Bundle b) {}
                               public void onBeginningOfSpeech() {}
                               public void onRmsChanged(float v) {
@@ -1117,6 +1147,7 @@ jobs:
                               public void onError(int e) {
                                   listeningNow = false;
                                   paint(false);
+                                  if (e == 5 || e == 9) { try { if (sr != null) { sr.destroy(); sr = null; } } catch (Exception ex) {} }
                                   if (voiceCmd) {
                                       vcLog("err " + e);
                                       if (e == 3 || e == 6 || e == 7 || e == 8) {
@@ -1151,9 +1182,24 @@ jobs:
                                       vcFails = 0;
                                   }
                                   if (tryLocal(t)) { if (looping) maybeRestart(); return; }
+                                  if (voiceCmd) toast("سمعت: " + t);
                                   ask(t);
                               }
-                          });
+                  };
+              }
+
+              void startListen() {
+                  try {
+                      if (listeningNow) return;
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); return; }
+                      if (busy) interruptTurn();
+                      if (!looping) stopVoice();
+                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); return; }
+                      if (!voiceCmd) focusOn();
+                      gotResult = false;
+                      if (sr == null) {
+                          sr = SpeechRecognizer.createSpeechRecognizer(this);
+                          sr.setRecognitionListener(makeListener());
                       }
                       Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                       i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -1244,9 +1290,9 @@ jobs:
                           String sendText = text;
                           String low = text == null ? "" : text.toLowerCase();
                           String scr0 = "";
-                          if (wantsScreen(low)) { try { scr0 = ArkanService.read(); } catch (Exception e) {} }
+                          if (wantsScreen(low) || voiceCmd) { try { scr0 = ArkanService.read(); } catch (Exception e) {} }
                           if (scr0 != null && scr0.trim().length() > 0) {
-                              if (scr0.length() > 1800) scr0 = scr0.substring(0, 1800);
+                              if (scr0.length() > 1200) scr0 = scr0.substring(0, 1200);
                               sendText = text + "\n\n[\u0645\u062d\u062a\u0648\u0649 \u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629]\n" + scr0.trim();
                           }
                           String body = new JSONObject().put("content", sendText).put("stream", true).put("phone", true).toString();
@@ -1328,7 +1374,7 @@ jobs:
                           if (tts != null && tts.isSpeaking()) return;
                           startListen();
                       } catch (Exception e) {}
-                  } }, 400);
+                  } }, 120);
               }
 
               void toggleLoop() {
@@ -1460,6 +1506,32 @@ jobs:
                       if (n.equals("\u0631\u062c\u0648\u0639") || n.equals("\u0627\u0631\u062c\u0639") || n.equals("back")) { ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK); return true; }
                       if (n.equals("\u0627\u0644\u0631\u064a\u0633\u064a\u0647") || n.equals("\u0627\u0644\u0634\u0627\u0634\u0647 \u0627\u0644\u0631\u064a\u0633\u064a\u0647") || n.equals("home")) { ArkanService.act(AccessibilityService.GLOBAL_ACTION_HOME); return true; }
                       if (n.equals("\u0627\u0644\u062a\u0637\u0628\u064a\u0642\u0627\u062a") || n.equals("\u0627\u0644\u0645\u0647\u0627\u0645") || n.equals("recents")) { ArkanService.act(AccessibilityService.GLOBAL_ACTION_RECENTS); return true; }
+                      // أوامر الجهاز المباشرة: تتنفذ محليًا من غير سيرفر
+                      java.util.regex.Matcher mc = java.util.regex.Pattern.compile("^\\s*(?:\\u062f\\u0648\\u0633|\\u0627\\u0636\\u063a\\u0637)(?:\\u0644\\u064a)?\\s*(?:\\u0639\\u0644\\u064a|\\u0639\\u0644\\u0649|\\u0639\\u0644\\u0627|\\u0641\\u064a|\\u0641)?\\s*(.+)$").matcher(raw);
+                      if (mc.find()) {
+                          String target = mc.group(1).trim();
+                          if (target.length() > 0) {
+                              boolean okc = ArkanService.click(target);
+                              if (!okc && target.startsWith("ال") && target.length() > 3) okc = ArkanService.click(target.substring(2));
+                              if (okc) { toast("دوست على: " + target); return true; }
+                          }
+                      }
+                      java.util.regex.Matcher mt = java.util.regex.Pattern.compile("^\\s*(?:\\u0627\\u0643\\u062a\\u0628|\\u0643\\u062a\\u0628)(?:\\u0644\\u064a)?\\s+(.+)$").matcher(raw);
+                      if (mt.find()) {
+                          String txt = mt.group(1).trim();
+                          if (txt.length() > 0 && ArkanService.type(txt)) { toast("كتبت: " + txt); return true; }
+                      }
+                      if (nn.contains("\\u0634\\u0627\\u062a") || nn.contains("\\u0645\\u062d\\u0627\\u062f\\u062b")) {
+                          java.util.regex.Matcher mo = java.util.regex.Pattern.compile("^\\s*(?:\\u062e\\u0634|\\u0631\\u0648\\u062d|\\u0627\\u062f\\u062e\\u0644|\\u0627\\u0641\\u062a\\u062d|\\u0643\\u0644\\u0645)\\s*(?:\\u0639\\u0644\\u064a|\\u0639\\u0644\\u0649|\\u0641\\u064a|\\u0641)?\\s*(?:\\u0627\\u0644)?(?:\\u0634\\u0627\\u062a|\\u0645\\u062d\\u0627\\u062f\\u062b\\u0629|\\u0645\\u062d\\u0627\\u062f\\u062b\\u0647)?\\s*(?:\\u0628\\u062a\\u0627\\u0639|\\u0628\\u062a\\u0627\\u0639\\u0629|\\u0645\\u0639)?\\s*(.+)$").matcher(raw);
+                          if (mo.find()) {
+                              String target = mo.group(1).trim();
+                              if (target.length() > 1) {
+                                  boolean okc = ArkanService.click(target);
+                                  if (!okc && target.startsWith("ال") && target.length() > 3) okc = ArkanService.click(target.substring(2));
+                                  if (okc) { toast("فتحت: " + target); return true; }
+                              }
+                          }
+                      }
                       String[] pres = { "\u0627\u0641\u062a\u062d ", "\u0634\u063a\u0644 ", "open " };
                       for (int i = 0; i < pres.length; i++) {
                           if (!n.startsWith(pres[i])) continue;
@@ -1502,7 +1574,7 @@ jobs:
               }
 
               static final java.util.HashSet<String> RISKY = new java.util.HashSet<String>(
-                      java.util.Arrays.asList("sms", "whatsapp", "type", "click", "url", "dial"));
+                      java.util.Arrays.asList("sms", "whatsapp", "url", "dial"));
 
               String describe(JSONObject c) {
                   String a = c.optString("a");
