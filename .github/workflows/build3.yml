@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 52
-                  versionName "6.2"
+                  versionCode 54
+                  versionName "6.5"
               }
               signingConfigs {
                   debug {
@@ -141,7 +141,24 @@ jobs:
           public class ArkanService extends AccessibilityService {
               static ArkanService I;
 
-              @Override protected void onServiceConnected() { I = this; }
+              private final android.os.Handler wd = new android.os.Handler(android.os.Looper.getMainLooper());
+              private final Runnable wdTick = new Runnable() {
+                  public void run() {
+                      try {
+                          android.content.SharedPreferences p = android.preference.PreferenceManager.getDefaultSharedPreferences(ArkanService.this);
+                          if (p.getBoolean("vc", false) && BubbleService.I == null) {
+                              android.content.Intent i = new android.content.Intent(ArkanService.this, BubbleService.class);
+                              i.setAction("arkan.REVIVE");
+                              try {
+                                  if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+                              } catch (Throwable t) {}
+                          }
+                      } catch (Throwable t) {}
+                      try { wd.postDelayed(this, 5000); } catch (Throwable t) {}
+                  }
+              };
+
+              @Override protected void onServiceConnected() { I = this; try { wd.removeCallbacks(wdTick); wd.postDelayed(wdTick, 8000); } catch (Throwable t) {} }
               @Override public boolean onUnbind(android.content.Intent i) { I = null; return super.onUnbind(i); }
               @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
               @Override public void onInterrupt() {}
@@ -1023,6 +1040,13 @@ jobs:
                   try { startFg(); } catch (Exception e) {}
                   addBubble();
                   initTts();
+                  try {
+                      if (prefs().getBoolean("vc", false)) {
+                          ui.postDelayed(new Runnable() { public void run() {
+                              try { if (!voiceCmd) vcOn(); } catch (Exception e) {}
+                          } }, 1000);
+                      }
+                  } catch (Exception e) {}
               }
 
               @Override public void onDestroy() {
@@ -1227,9 +1251,10 @@ jobs:
                               if (e.getAction() == MotionEvent.ACTION_DOWN) { t0 = System.currentTimeMillis(); return true; }
                               if (e.getAction() == MotionEvent.ACTION_UP) {
                                   long dt = System.currentTimeMillis() - t0;
+                                  vcLog("tap dt=" + dt + " vc=" + voiceCmd + " lis=" + listeningNow + " busy=" + busy);
+                                  if (dt > 1500) { hardClose("\u062f\u0648\u0633 \u0645\u0637\u0648\u0644"); return true; }
                                   if (pendingCmd != null) { takePending(); return true; }
-                                  if (dt > 700) { hardClose("\u062f\u0648\u0633 \u0645\u0637\u0648\u0644"); return true; }
-                                  if (voiceCmd) { return true; }
+                                  if (voiceCmd) { forceListen(); return true; }
                                   vcOn();
                                   return true;
                               }
@@ -1348,13 +1373,24 @@ jobs:
                   };
               }
 
+              void forceListen() {
+                  try {
+                      try { if (sr != null) { sr.cancel(); sr.destroy(); } } catch (Exception e) {}
+                      sr = null;
+                      listeningNow = false;
+                      gotResult = false;
+                      looping = true;
+                      startListen();
+                  } catch (Exception e) {}
+              }
+
               void startListen() {
                   try {
-                      if (listeningNow) return;
-                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); return; }
+                      if (listeningNow && System.currentTimeMillis() - listenStart < 25000L) return;
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); paint(false); setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646"); return; }
                       if (busy) interruptTurn();
                       if (!looping) stopVoice();
-                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); return; }
+                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); paint(false); return; }
                       if (!voiceCmd) focusOn();
                       gotResult = false;
                       if (sr == null) {
@@ -1671,10 +1707,14 @@ jobs:
                       String raw = t == null ? "" : t.trim();
                       if (raw.length() == 0) return false;
                       String n = raw.toLowerCase().trim().replace("\u0640", "");
+                      final boolean saidArkan = n.contains("\u064a\u0627 \u0627\u0631\u0643\u0627\u0646") || n.contains("\u0627\u0631\u0643\u0627\u0646");
                       n = n.replace("\u064a\u0627 \u0627\u0631\u0643\u0627\u0646", " ").replace("\u0627\u0631\u0643\u0627\u0646", " ");
                       n = n.replaceAll("\\s+", " ").trim();
                       if (n.length() < 2) return false;
-                      if (n.equals("\u0627\u0642\u0641\u0644") || n.equals("\u0627\u0642\u0641\u0644 \u062e\u0644\u0627\u0635") || n.equals("\u0627\u0642\u0641\u0644 \u0628\u0642\u0649") || n.equals("\u0627\u0642\u0641\u0644 \u0643\u062f\u0647")) { hardClose("\u0623\u0645\u0631 \u0627\u0642\u0641\u0644"); return true; }
+                      if (n.equals("\u0627\u0642\u0641\u0644") || n.equals("\u0627\u0642\u0641\u0644 \u062e\u0644\u0627\u0635") || n.equals("\u0627\u0642\u0641\u0644 \u0628\u0642\u0649") || n.equals("\u0627\u0642\u0641\u0644 \u0643\u062f\u0647")) {
+                          if (voiceCmd && !saidArkan) { vcLog("bare close ignored"); toast("لو عايز تقفلني قول: اقفل يا أركان"); return true; }
+                          hardClose("\u0623\u0645\u0631 \u0627\u0642\u0641\u0644"); return true;
+                      }
                       if (n.startsWith("\u0627\u0642\u0641\u0644 ") && (n.contains("\u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062c") || n.contains("\u0627\u0644\u062a\u0637\u0628\u064a\u0642") || n.contains("\u0646\u0641\u0633\u0643") || n.contains("\u0627\u0631\u0643\u0627\u0646"))) { hardClose("\u0623\u0645\u0631 \u0627\u0642\u0641\u0644"); return true; }
                       String nn = arNorm(n);
                       if (nn.contains("\u0627\u0648\u0627\u0645\u0631") && nn.contains("\u0635\u0648\u062a")) { vcOn(); return true; }
@@ -1698,6 +1738,11 @@ jobs:
                               cm.setPrimaryClip(android.content.ClipData.newPlainText("arkan", sb2.toString()));
                               toast("\u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u062a\u0646\u0633\u062e");
                           } catch (Exception e) { toast("\u0645\u0634 \u0642\u0627\u062f\u0631 \u0623\u0646\u0633\u062e"); }
+                          return true;
+                      }
+                      if (n.equals("\u0627\u0628\u062d\u062b") || n.equals("\u0628\u062d\u062b") || n.equals("\u062f\u0648\u0631") || n.equals("\u062f\u0648\u0631 \u064a\u0627 \u0623\u0631\u0643\u0627\u0646") || n.equals("\u062f\u0648\u0631 \u064a\u0627 \u0627\u0631\u0643\u0627\u0646")) {
+                          boolean ok2 = ArkanService.imeEnter();
+                          toast(ok2 ? "\u0628\u062d\u062b\u062a" : "\u0645\u0634 \u0644\u0627\u0642\u064a \u0632\u0631 \u0627\u0644\u0628\u062d\u062b");
                           return true;
                       }
                       if (nn.contains("\u0639\u0644\u0627\u0645\u0647 \u0627\u0644\u0628\u062d\u062b") || nn.contains("\u0639\u0644\u0627\u0645\u0629 \u0627\u0644\u0628\u062d\u062b") || n.contains("\u0632\u0631\u0627\u0631 \u0627\u0644\u0628\u062d\u062b") || n.contains("\u0632\u0631 \u0627\u0644\u0628\u062d\u062b")) {
@@ -2099,6 +2144,10 @@ jobs:
                           return res(a, ok, "pkg=" + ArkanService.pkg(), ok ? null : "BACK_FAILED");
                       }
                       if (a.equals("exit")) {
+                          if (voiceCmd) {
+                              vcLog("exit ignored (voice mode)");
+                              return res(a, true, "still_listening", null);
+                          }
                           hardClose("\u0627\u0644\u0645\u0648\u062f\u064a\u0644");
                           return res(a, true, "closed", null);
                       }
@@ -2397,6 +2446,11 @@ jobs:
                       if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("\u0645\u0641\u064a\u0634 \u062e\u062f\u0645\u0629 \u0643\u0644\u0627\u0645 \u0639\u0644\u0649 \u0627\u0644\u0641\u0648\u0646"); return; }
                       voiceCmd = true;
                       looping = true;
+                      try { prefs().edit().putBoolean("vc", true).apply(); } catch (Exception e) {}
+                      try { if (sr != null) { sr.cancel(); sr.destroy(); } } catch (Exception e) {}
+                      sr = null;
+                      listeningNow = false;
+                      gotResult = false;
                       vcFails = 0;
                       vcRmsMax = 0f;
                       vcLog("mode ON src=" + srcName(voiceSrc));
@@ -2413,6 +2467,7 @@ jobs:
               void vcOff(String why) {
                   voiceCmd = false;
                   looping = false;
+                  try { prefs().edit().putBoolean("vc", false).apply(); } catch (Exception e) {}
                   vcFails = 0;
                   try { if (sr != null) sr.stopListening(); } catch (Exception e) {}
                   listeningNow = false;
@@ -2432,6 +2487,7 @@ jobs:
                   try { ui.removeCallbacks(vcWatch); } catch (Exception e) {}
                   voiceCmd = false;
                   looping = false;
+                  try { prefs().edit().putBoolean("vc", false).apply(); } catch (Exception e) {}
                   vcFails = 0;
                   try { if (sr != null) sr.stopListening(); } catch (Exception e) {}
                   try { if (sr != null) sr.destroy(); } catch (Exception e) {}
@@ -2496,6 +2552,7 @@ jobs:
               @Override public int onStartCommand(Intent intent, int flags, int startId) {
                   try {
                       if (intent != null && "arkan.VC_OFF".equals(intent.getAction())) { vcOff("\u0627\u0644\u0625\u0634\u0639\u0627\u0631"); return START_NOT_STICKY; }
+                      if (intent != null && "arkan.REVIVE".equals(intent.getAction())) { if (!voiceCmd) vcOn(); return START_STICKY; }
                       if (intent != null && "arkan.RUN".equals(intent.getAction())) {
                           final String cmd = intent.getStringExtra("cmd");
                           if (cmd != null && cmd.length() > 0) {
@@ -2506,7 +2563,8 @@ jobs:
                           return START_NOT_STICKY;
                       }
                   } catch (Exception e) {}
-                  return super.onStartCommand(intent, flags, startId);
+                  try { if (!voiceCmd && prefs().getBoolean("vc", false)) vcOn(); } catch (Exception e) {}
+                  return START_STICKY;
               }
 
               void focusOn() {
