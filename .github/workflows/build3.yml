@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 50
-                  versionName "6.0"
+                  versionCode 52
+                  versionName "6.2"
               }
               signingConfigs {
                   debug {
@@ -161,8 +161,23 @@ jobs:
                   if (n == null || sb.length() > 6000) return;
                   CharSequence t = n.getText();
                   CharSequence c = n.getContentDescription();
-                  if (t != null && t.length() > 0) sb.append(t).append('\n');
-                  else if (c != null && c.length() > 0) sb.append(c).append('\n');
+                  boolean ck = false;
+                  try { ck = n.isClickable(); } catch (Exception e) {}
+                  boolean has = false;
+                  if (t != null && t.length() > 0) { sb.append(t); has = true; }
+                  else if (c != null && c.length() > 0) { sb.append(c); has = true; }
+                  if (has) {
+                      if (ck) sb.append(" [\u0632\u0631]");
+                      sb.append('\n');
+                  } else if (ck) {
+                      String vid = "";
+                      try { vid = n.getViewIdResourceName(); } catch (Exception e) {}
+                      if (vid != null && vid.length() > 0) {
+                          int k = vid.lastIndexOf('/');
+                          String sid = k >= 0 ? vid.substring(k + 1) : vid;
+                          if (sid.length() > 0) sb.append("[\u0632\u0631:").append(sid).append("]\n");
+                      }
+                  }
                   for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), sb, d + 1);
               }
 
@@ -1062,6 +1077,87 @@ jobs:
 
               int bh = 100;
               long micToastAt = 0L;
+              final java.util.List<String> recipe = new java.util.ArrayList<String>();
+              String curRootKey = null;
+
+              android.content.SharedPreferences prefs() {
+                  return android.preference.PreferenceManager.getDefaultSharedPreferences(this);
+              }
+
+              String recKey(String t) {
+                  String k = ArkanService.normAr(t == null ? "" : t);
+                  if (k.length() > 120) k = k.substring(0, 120);
+                  return k;
+              }
+
+              void saveRecipe(String key) {
+                  try {
+                      org.json.JSONArray a = new org.json.JSONArray();
+                      for (int i = 0; i < recipe.size(); i++) a.put(recipe.get(i));
+                      prefs().edit().putString("rec:" + key, a.toString()).apply();
+                      vcLog("recipe saved: " + key + " (" + recipe.size() + ")");
+                  } catch (Exception e) {}
+              }
+
+              boolean replay(String json) {
+                  try {
+                      org.json.JSONArray a = new org.json.JSONArray(json);
+                      if (a.length() == 0) return false;
+                      for (int i = 0; i < a.length(); i++) {
+                          JSONObject c = new JSONObject(a.getString(i));
+                          JSONObject r = execWithRecovery(c);
+                          if (!r.optBoolean("ok")) return false;
+                          try { Thread.sleep(350); } catch (Exception e) {}
+                      }
+                      return true;
+                  } catch (Exception e) { return false; }
+              }
+
+              void scheduleDaily(int h, int m, String cmd) {
+                  try {
+                      java.util.Calendar c = java.util.Calendar.getInstance();
+                      c.set(java.util.Calendar.HOUR_OF_DAY, h);
+                      c.set(java.util.Calendar.MINUTE, m);
+                      c.set(java.util.Calendar.SECOND, 0);
+                      c.set(java.util.Calendar.MILLISECOND, 0);
+                      if (c.getTimeInMillis() <= System.currentTimeMillis()) c.add(java.util.Calendar.DAY_OF_YEAR, 1);
+                      Intent i = new Intent(this, BubbleService.class);
+                      i.setAction("arkan.RUN");
+                      i.putExtra("cmd", cmd);
+                      int fl = PendingIntent.FLAG_UPDATE_CURRENT;
+                      if (Build.VERSION.SDK_INT >= 23) fl |= PendingIntent.FLAG_IMMUTABLE;
+                      PendingIntent pi = PendingIntent.getService(this, Math.abs(cmd.hashCode()), i, fl);
+                      android.app.AlarmManager al = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+                      if (al == null) return;
+                      if (Build.VERSION.SDK_INT >= 23) al.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, c.getTimeInMillis(), pi);
+                      else al.set(android.app.AlarmManager.RTC_WAKEUP, c.getTimeInMillis(), pi);
+                      String k = "sch:" + cmd.hashCode();
+                      prefs().edit().putString(k, h + ":" + m + "|" + cmd).apply();
+                      vcLog("scheduled " + h + ":" + m + " " + cmd);
+                  } catch (Exception e) {}
+              }
+
+              void rearmAll() {
+                  try {
+                      java.util.Map<String, ?> all = prefs().getAll();
+                      for (java.util.Map.Entry<String, ?> en : all.entrySet()) {
+                          String k = en.getKey();
+                          if (k == null || !k.startsWith("sch:")) continue;
+                          String v = String.valueOf(en.getValue());
+                          int bar = v.indexOf('|');
+                          if (bar <= 0) continue;
+                          String hm = v.substring(0, bar);
+                          String cmd = v.substring(bar + 1);
+                          int c2 = hm.indexOf(':');
+                          if (c2 <= 0) continue;
+                          try {
+                              int h = Integer.parseInt(hm.substring(0, c2));
+                              int m = Integer.parseInt(hm.substring(c2 + 1));
+                              scheduleDaily(h, m, cmd);
+                          } catch (Exception e) {}
+                      }
+                  } catch (Exception e) {}
+              }
               long lastHeardAt = 0L;
 
               final Runnable vcWatch = new Runnable() {
@@ -1339,7 +1435,7 @@ jobs:
               void ask0(final String text, final int depth) {
                   busy = true;
                   hadCmd = false;
-                  if (depth == 0) { stepLog = ""; loopSeen.clear(); hardFail = false; }
+                  if (depth == 0) { stepLog = ""; loopSeen.clear(); hardFail = false; recipe.clear(); curRootKey = recKey(text); }
                   cancelled = false;
                   final int myGen = ++turnGen;
                   firstTurnChunk = true;
@@ -1350,6 +1446,22 @@ jobs:
                   stopVoice();
                   new Thread(new Runnable() { public void run() {
                       try {
+                          if (depth == 0 && curRootKey != null && curRootKey.length() > 3) {
+                              String rp = prefs().getString("rec:" + curRootKey, null);
+                              if (rp != null) {
+                                  String sg0 = ArkanService.sig();
+                                  boolean ok = replay(rp);
+                                  String sg1 = ArkanService.sig();
+                                  vcLog("recipe replay ok=" + ok + " changed=" + (!sg0.equals(sg1)));
+                                  if (ok && !sg0.equals(sg1)) {
+                                      try { if (tts != null) tts.speak("\u062a\u0645", TextToSpeech.QUEUE_FLUSH, null, "rp"); } catch (Exception e) {}
+                                      busy = false;
+                                      setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
+                                      if (looping) maybeRestart();
+                                      return;
+                                  }
+                              }
+                          }
                           if (convId == null) convId = ensureConv();
                           if (convId == null) { toast("مش مسجل دخول، افتح أركان مرة"); return; }
                           String sendText = text;
@@ -1360,7 +1472,7 @@ jobs:
                               if (scr0.length() > 1200) scr0 = scr0.substring(0, 1200);
                               sendText = text + "\n\n[\u0645\u062d\u062a\u0648\u0649 \u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629]\n" + scr0.trim();
                           }
-                          String body = new JSONObject().put("content", sendText).put("stream", true).put("phone", true).put("noHistory", voiceCmd).toString();
+                          String body = new JSONObject().put("content", sendText).put("stream", true).put("phone", true).put("noHistory", voiceCmd && depth == 0).toString();
                           HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/conversations/" + convId + "/messages").openConnection();
                           curConn = c;
                           c.setRequestMethod("POST");
@@ -1411,7 +1523,8 @@ jobs:
                           if (myGen == turnGen) {
                               busy = false;
                               try { curConn = null; } catch (Exception e) {}
-                              boolean cont = hadCmd && depth < 5;
+                              boolean cont = hadCmd && depth < 7;
+                              if (!cont && curRootKey != null && curRootKey.length() > 3 && hadCmd && !hardFail && recipe.size() > 0) saveRecipe(curRootKey);
                               if (cont) {
                                   String scr = "";
                                   try { Thread.sleep(700); } catch (Exception e) {}
@@ -1464,7 +1577,13 @@ jobs:
                       Matcher m = TAG.matcher(acc);
                       if (from > 0 && from <= acc.length()) m.region(from, acc.length());
                       while (m.find() && n < 12) {
-                          try { run(new JSONObject(m.group(1))); hadCmd = true; n++; } catch (Exception e) {}
+                          try {
+                              JSONObject cj = new JSONObject(m.group(1));
+                              if (!RISKY.contains(cj.optString("a"))) recipe.add(cj.toString());
+                              run(cj);
+                              hadCmd = true;
+                              n++;
+                          } catch (Exception e) {}
                           pos = m.end();
                           if (pendingCmd != null || hardFail) break;
                           try { Thread.sleep(150); } catch (Exception e) {}
@@ -1579,6 +1698,12 @@ jobs:
                               cm.setPrimaryClip(android.content.ClipData.newPlainText("arkan", sb2.toString()));
                               toast("\u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u062a\u0646\u0633\u062e");
                           } catch (Exception e) { toast("\u0645\u0634 \u0642\u0627\u062f\u0631 \u0623\u0646\u0633\u062e"); }
+                          return true;
+                      }
+                      if (nn.contains("\u0639\u0644\u0627\u0645\u0647 \u0627\u0644\u0628\u062d\u062b") || nn.contains("\u0639\u0644\u0627\u0645\u0629 \u0627\u0644\u0628\u062d\u062b") || n.contains("\u0632\u0631\u0627\u0631 \u0627\u0644\u0628\u062d\u062b") || n.contains("\u0632\u0631 \u0627\u0644\u0628\u062d\u062b")) {
+                          boolean ok = ArkanService.clickDesc("\u0628\u062d\u062b") || ArkanService.clickDesc("Search")
+                                  || ArkanService.click("\u0628\u062d\u062b") || ArkanService.click("Search");
+                          toast(ok ? "\u062f\u0648\u0633\u062a \u0639\u0644\u0649 \u0627\u0644\u0628\u062d\u062b" : "\u0645\u0634 \u0644\u0627\u0642\u064a \u0632\u0631 \u0627\u0644\u0628\u062d\u062b");
                           return true;
                       }
                       if (n.equals("\u0631\u062c\u0648\u0639") || n.equals("\u0627\u0631\u062c\u0639") || n.equals("back")) { ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK); return true; }
@@ -1977,6 +2102,20 @@ jobs:
                           hardClose("\u0627\u0644\u0645\u0648\u062f\u064a\u0644");
                           return res(a, true, "closed", null);
                       }
+                      if (a.equals("schedule")) {
+                          String vv = c.optString("v");
+                          String tt = c.optString("t");
+                          if (vv.length() == 0 || tt.length() == 0) return res(a, false, "", "BAD_SCHEDULE");
+                          int h = 9, mi = 0;
+                          try {
+                              String[] parts = vv.split(":");
+                              h = Integer.parseInt(parts[0].trim());
+                              if (parts.length > 1) mi = Integer.parseInt(parts[1].trim());
+                          } catch (Exception e) { return res(a, false, "", "BAD_TIME"); }
+                          if (h < 0 || h > 23 || mi < 0 || mi > 59) return res(a, false, "", "BAD_TIME");
+                          scheduleDaily(h, mi, tt);
+                          return res(a, true, "daily " + h + ":" + mi + " " + tt, null);
+                      }
                       if (a.equals("wait")) {
                           int ms = 800;
                           try { ms = Integer.parseInt(c.optString("v")); } catch (Exception e) {}
@@ -2356,7 +2495,16 @@ jobs:
 
               @Override public int onStartCommand(Intent intent, int flags, int startId) {
                   try {
-                      if (intent != null && "arkan.VC_OFF".equals(intent.getAction())) { vcOff(); return START_NOT_STICKY; }
+                      if (intent != null && "arkan.VC_OFF".equals(intent.getAction())) { vcOff("\u0627\u0644\u0625\u0634\u0639\u0627\u0631"); return START_NOT_STICKY; }
+                      if (intent != null && "arkan.RUN".equals(intent.getAction())) {
+                          final String cmd = intent.getStringExtra("cmd");
+                          if (cmd != null && cmd.length() > 0) {
+                              rearmAll();
+                              if (!voiceCmd) vcOn();
+                              ui.postDelayed(new Runnable() { public void run() { try { ask(cmd); } catch (Exception e) {} } }, 1200);
+                          }
+                          return START_NOT_STICKY;
+                      }
                   } catch (Exception e) {}
                   return super.onStartCommand(intent, flags, startId);
               }
