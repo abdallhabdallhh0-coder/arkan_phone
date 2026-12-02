@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 57
-                  versionName "6.8"
+                  versionCode 58
+                  versionName "6.9"
               }
               signingConfigs {
                   debug {
@@ -1346,7 +1346,7 @@ jobs:
                               public void onPartialResults(Bundle b) {}
                               public void onError(int e) {
                                   listeningNow = false;
-                                  paint(false);
+                                  if (!looping) paint(false);
                                   if (e == 5 || e == 9) { try { if (sr != null) { sr.destroy(); sr = null; } } catch (Exception ex) {} }
                                   if (voiceCmd) {
                                       vcLog("err " + e);
@@ -1374,7 +1374,7 @@ jobs:
                               public void onResults(Bundle b) {
                                   gotResult = true;
                                   listeningNow = false;
-                                  paint(false);
+                                  if (!looping) paint(false);
                                   String t = "";
                                   try {
                                       ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
@@ -1618,9 +1618,9 @@ jobs:
               void maybeRestart() {
                   ui.postDelayed(new Runnable() { public void run() {
                       try {
-                          if (!looping || busy) return;
-                          if (vPlaying) return;
-                          if (tts != null && tts.isSpeaking()) return;
+                          if (!looping || busy) { paint(false); return; }
+                          if (vPlaying) { paint(false); return; }
+                          if (tts != null && tts.isSpeaking()) { paint(false); return; }
                           startListen();
                       } catch (Exception e) {}
                   } }, 120);
