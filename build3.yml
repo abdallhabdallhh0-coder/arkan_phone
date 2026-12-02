@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 34
-                  versionName "4.4"
+                  versionCode 60
+                  versionName "7.1"
               }
               signingConfigs {
                   debug {
@@ -115,7 +115,7 @@ jobs:
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
               android:accessibilityEventTypes="typeAllMask"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagDefault|flagReportViewIds"
+              android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
               android:canRetrieveWindowContent="true"
               android:canPerformGestures="true"
               android:notificationTimeout="100"
@@ -136,12 +136,30 @@ jobs:
           import android.os.Bundle;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
+          import android.view.accessibility.AccessibilityWindowInfo;
           import java.util.List;
 
           public class ArkanService extends AccessibilityService {
               static ArkanService I;
 
-              @Override protected void onServiceConnected() { I = this; }
+              private final android.os.Handler wd = new android.os.Handler(android.os.Looper.getMainLooper());
+              private final Runnable wdTick = new Runnable() {
+                  public void run() {
+                      try {
+                          android.content.SharedPreferences p = android.preference.PreferenceManager.getDefaultSharedPreferences(ArkanService.this);
+                          if (p.getBoolean("vc", false) && BubbleService.I == null) {
+                              android.content.Intent i = new android.content.Intent(ArkanService.this, BubbleService.class);
+                              i.setAction("arkan.REVIVE");
+                              try {
+                                  if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+                              } catch (Throwable t) {}
+                          }
+                      } catch (Throwable t) {}
+                      try { wd.postDelayed(this, 5000); } catch (Throwable t) {}
+                  }
+              };
+
+              @Override protected void onServiceConnected() { I = this; try { wd.removeCallbacks(wdTick); wd.postDelayed(wdTick, 8000); } catch (Throwable t) {} }
               @Override public boolean onUnbind(android.content.Intent i) { I = null; return super.onUnbind(i); }
               @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
               @Override public void onInterrupt() {}
@@ -161,22 +179,79 @@ jobs:
                   if (n == null || sb.length() > 6000) return;
                   CharSequence t = n.getText();
                   CharSequence c = n.getContentDescription();
-                  if (t != null && t.length() > 0) sb.append(t).append('\n');
-                  else if (c != null && c.length() > 0) sb.append(c).append('\n');
+                  boolean ck = false;
+                  try { ck = n.isClickable(); } catch (Exception e) {}
+                  boolean has = false;
+                  if (t != null && t.length() > 0) { sb.append(t); has = true; }
+                  else if (c != null && c.length() > 0) { sb.append(c); has = true; }
+                  if (has) {
+                      if (ck) sb.append(" [\u0632\u0631]");
+                      sb.append('\n');
+                  } else if (ck) {
+                      String vid = "";
+                      try { vid = n.getViewIdResourceName(); } catch (Exception e) {}
+                      if (vid != null && vid.length() > 0) {
+                          int k = vid.lastIndexOf('/');
+                          String sid = k >= 0 ? vid.substring(k + 1) : vid;
+                          if (sid.length() > 0) sb.append("[\u0632\u0631:").append(sid).append("]\n");
+                      }
+                  }
                   for (int i = 0; i < n.getChildCount(); i++) walk(n.getChild(i), sb, d + 1);
               }
 
-              static boolean click(String text) {
-                  if (I == null) return false;
-                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
-                  if (r == null) return false;
-                  List<AccessibilityNodeInfo> l = r.findAccessibilityNodeInfosByText(text);
+              static String normAr(String s) {
+                  if (s == null) return "";
+                  String n = s.replace('\u0623', '\u0627').replace('\u0625', '\u0627').replace('\u0622', '\u0627')
+                             .replace('\u0629', '\u0647').replace('\u0649', '\u064a');
+                  n = n.replaceAll("[\\u064B-\\u0652\\u0640]", "");
+                  return n.replaceAll("\\s+", " ").trim().toLowerCase();
+              }
+
+              static boolean clickAny(List<AccessibilityNodeInfo> l) {
+                  if (l == null) return false;
                   for (AccessibilityNodeInfo n : l) {
                       AccessibilityNodeInfo p = n;
                       while (p != null && !p.isClickable()) p = p.getParent();
                       if (p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
                   }
                   return false;
+              }
+
+              static AccessibilityNodeInfo findFuzzy(AccessibilityNodeInfo n, String nt, int depth) {
+                  if (n == null || depth > 30) return null;
+                  String t = "";
+                  try { CharSequence c = n.getText(); if (c == null) c = n.getContentDescription(); if (c != null) t = c.toString(); } catch (Exception e) {}
+                  AccessibilityNodeInfo best = null;
+                  if (t.length() > 0) {
+                      String nn = normAr(t);
+                      if (nn.length() >= nt.length() && nn.indexOf(nt) >= 0) best = n;
+                  }
+                  for (int i = 0; i < n.getChildCount(); i++) {
+                      AccessibilityNodeInfo c = findFuzzy(n.getChild(i), nt, depth + 1);
+                      if (c == null) continue;
+                      if (best == null) best = c;
+                      else {
+                          String b1 = "", b2 = "";
+                          try { CharSequence q = best.getText(); if (q == null) q = best.getContentDescription(); if (q != null) b1 = q.toString(); } catch (Exception e) {}
+                          try { CharSequence q = c.getText(); if (q == null) q = c.getContentDescription(); if (q != null) b2 = q.toString(); } catch (Exception e) {}
+                          if (b2.length() < b1.length()) best = c;
+                      }
+                  }
+                  return best;
+              }
+
+              static boolean click(String text) {
+                  if (I == null || text == null || text.trim().length() == 0) return false;
+                  AccessibilityNodeInfo r = I.getRootInActiveWindow();
+                  if (r == null) return false;
+                  if (clickAny(r.findAccessibilityNodeInfosByText(text))) return true;
+                  String nt = normAr(text);
+                  if (nt.length() < 2) return false;
+                  AccessibilityNodeInfo f = findFuzzy(r, nt, 0);
+                  if (f == null) return false;
+                  AccessibilityNodeInfo p = f;
+                  while (p != null && !p.isClickable()) p = p.getParent();
+                  return p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
               }
 
               static boolean type(String text) {
@@ -192,9 +267,10 @@ jobs:
 
               static boolean scroll(boolean down) {
                   if (I == null) return false;
+                  if (swipe(down)) return true;
                   AccessibilityNodeInfo r = I.getRootInActiveWindow();
-                  if (r != null && scrollIn(r, down)) return true;
-                  return swipe(down);
+                  if (r != null) return scrollIn(r, down);
+                  return false;
               }
 
               static boolean swipe(boolean down) {
@@ -384,6 +460,91 @@ jobs:
                   b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
                   return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
               }
+
+              static boolean imeActionOnly() {
+                  try {
+                      AccessibilityNodeInfo r = root();
+                      if (r == null) return false;
+                      AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                      if (f == null) f = findEditable(r);
+                      if (f == null) return false;
+                      return f.performAction(0x02000000);
+                  } catch (Exception e) { return false; }
+              }
+
+              static boolean pageSearchBtn() {
+                  try {
+                      AccessibilityNodeInfo r = root();
+                      return r != null && clickSearchBtn(r);
+                  } catch (Exception e) { return false; }
+              }
+
+              static boolean keyboardKey() {
+                  try {
+                      if (I == null) return false;
+                      List<AccessibilityWindowInfo> ws = I.getWindows();
+                      if (ws == null) return false;
+                      for (int w = 0; w < ws.size(); w++) {
+                          AccessibilityWindowInfo wi = ws.get(w);
+                          if (wi == null || wi.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                          AccessibilityNodeInfo kr = wi.getRoot();
+                          if (kr == null) continue;
+                          java.util.ArrayList<AccessibilityNodeInfo> q = new java.util.ArrayList<AccessibilityNodeInfo>();
+                          q.add(kr);
+                          int guard = 0;
+                          while (!q.isEmpty() && guard++ < 400) {
+                              AccessibilityNodeInfo n = q.remove(0);
+                              if (n == null) continue;
+                              CharSequence t = n.getText();
+                              CharSequence d = n.getContentDescription();
+                              String s = ((t == null ? "" : t.toString()) + "|" + (d == null ? "" : d.toString())).toLowerCase();
+                              boolean key = s.contains("\u0628\u062d\u062b") || s.contains("search") || s.contains("enter") || s.contains("go|") || s.endsWith("|go");
+                              if (key) {
+                                  AccessibilityNodeInfo c = n;
+                                  int up = 0;
+                                  while (c != null && !c.isClickable() && up++ < 3) c = c.getParent();
+                                  if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                              }
+                              for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo ch = n.getChild(i); if (ch != null) q.add(ch); }
+                          }
+                      }
+                  } catch (Exception e) {}
+                  return false;
+              }
+
+              static boolean imeEnter() {
+                  try {
+                      AccessibilityNodeInfo r = root();
+                      if (r == null) return false;
+                      AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                      if (f == null) f = findEditable(r);
+                      if (f != null) {
+                          try { if (f.performAction(0x02000000)) return true; } catch (Exception e) {}
+                      }
+                      return clickSearchBtn(r);
+                  } catch (Exception e) { return false; }
+              }
+
+              static boolean clickSearchBtn(AccessibilityNodeInfo r) {
+                  try {
+                      java.util.ArrayList<AccessibilityNodeInfo> q = new java.util.ArrayList<AccessibilityNodeInfo>();
+                      q.add(r);
+                      int guard = 0;
+                      while (!q.isEmpty() && guard++ < 500) {
+                          AccessibilityNodeInfo n = q.remove(0);
+                          if (n == null) continue;
+                          CharSequence t = n.getText();
+                          CharSequence d = n.getContentDescription();
+                          String s = (t == null ? "" : t.toString()) + "|" + (d == null ? "" : d.toString());
+                          boolean label = s.contains("\u0628\u062d\u062b") || s.toLowerCase().contains("search");
+                          if (label && n.isClickable() && !n.isEditable()) {
+                              if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                          }
+                          for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo c = n.getChild(i); if (c != null) q.add(c); }
+                      }
+                  } catch (Exception e) {}
+                  return false;
+              }
           }
           EOF
           mkdir -p phone/$(dirname app/src/main/java/com/arkan/phone/Bridge.java)
@@ -507,6 +668,30 @@ jobs:
               }
 
               @JavascriptInterface public String readScreen() { return ArkanService.read(); }
+
+              @JavascriptInterface public String voiceDiag() {
+                  try {
+                      if (BubbleService.I != null) return BubbleService.I.diagJson();
+                      return "{\"error\":\"service_off\"}";
+                  } catch (Exception e) { return "{\"error\":\"diag_failed\"}"; }
+              }
+
+              @JavascriptInterface public String voiceCmdMode(final String on) {
+                  ui.post(new Runnable() { public void run() {
+                      try {
+                          final boolean want = "on".equals(on);
+                          if (BubbleService.I == null) {
+                              c.startService(new Intent(c, BubbleService.class));
+                              ui.postDelayed(new Runnable() { public void run() {
+                                  try { if (BubbleService.I != null) { if (want) BubbleService.I.vcOn(); else BubbleService.I.vcOff(); } } catch (Exception e) {}
+                              } }, 800);
+                          } else {
+                              if (want) BubbleService.I.vcOn(); else BubbleService.I.vcOff();
+                          }
+                      } catch (Exception e) {}
+                  } });
+                  return "ok";
+              }
 
               @JavascriptInterface public String hasVoice() {
                   String r = "";
@@ -793,6 +978,7 @@ jobs:
           import android.Manifest;
           import android.accessibilityservice.AccessibilityService;
           import android.app.Notification;
+          import android.app.PendingIntent;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
           import android.app.Service;
@@ -848,6 +1034,12 @@ jobs:
               WindowManager wm;
               TextView bubble;
               WindowManager.LayoutParams lp;
+              static BubbleService I;
+              volatile boolean voiceCmd = false;
+              volatile int voiceSrc = 6;
+              volatile int vcFails = 0;
+              volatile float vcRmsMax = 0f;
+              final java.util.List<String> vcLogList = java.util.Collections.synchronizedList(new java.util.ArrayList<String>());
               SpeechRecognizer sr;
               TextToSpeech tts;
               boolean ttsReady = false;
@@ -890,18 +1082,31 @@ jobs:
               volatile long tAskStart = 0;
               volatile boolean firstPlay = true;
               volatile long lastTtsMs = 0;
+              volatile long tTurnStart = 0;
+              volatile long tFirstChunkMs = 0;
+              volatile long tTotalMs = 0;
+              volatile int stepCount = 0;
               final Handler ui = new Handler(Looper.getMainLooper());
 
               @Override public IBinder onBind(Intent i) { return null; }
 
               @Override public void onCreate() {
                   super.onCreate();
+                  I = this;
                   try { startFg(); } catch (Exception e) {}
                   addBubble();
                   initTts();
+                  try {
+                      if (prefs().getBoolean("vc", false)) {
+                          ui.postDelayed(new Runnable() { public void run() {
+                              try { if (!voiceCmd) vcOn(); } catch (Exception e) {}
+                          } }, 1000);
+                      }
+                  } catch (Exception e) {}
               }
 
               @Override public void onDestroy() {
+                  I = null;
                   try { if (bubble != null && wm != null) wm.removeView(bubble); } catch (Exception e) {}
                   try { if (sr != null) { sr.destroy(); sr = null; } } catch (Exception e) {}
                   stopVoice();
@@ -951,6 +1156,117 @@ jobs:
               }
 
               int bh = 100;
+              long micToastAt = 0L;
+              final java.util.List<String> recipe = new java.util.ArrayList<String>();
+              String curRootKey = null;
+
+              android.content.SharedPreferences prefs() {
+                  return android.preference.PreferenceManager.getDefaultSharedPreferences(this);
+              }
+
+              String recKey(String t) {
+                  String k = ArkanService.normAr(t == null ? "" : t);
+                  if (k.length() > 120) k = k.substring(0, 120);
+                  return k;
+              }
+
+              void saveRecipe(String key) {
+                  try {
+                      org.json.JSONArray a = new org.json.JSONArray();
+                      for (int i = 0; i < recipe.size(); i++) a.put(recipe.get(i));
+                      prefs().edit().putString("rec:" + key, a.toString()).apply();
+                      vcLog("recipe saved: " + key + " (" + recipe.size() + ")");
+                  } catch (Exception e) {}
+              }
+
+              boolean replay(String json) {
+                  try {
+                      org.json.JSONArray a = new org.json.JSONArray(json);
+                      if (a.length() == 0) return false;
+                      for (int i = 0; i < a.length(); i++) {
+                          JSONObject c = new JSONObject(a.getString(i));
+                          JSONObject r = execWithRecovery(c);
+                          if (!r.optBoolean("ok")) return false;
+                          try { Thread.sleep(350); } catch (Exception e) {}
+                      }
+                      return true;
+                  } catch (Exception e) { return false; }
+              }
+
+              void scheduleDaily(int h, int m, String cmd) {
+                  try {
+                      java.util.Calendar c = java.util.Calendar.getInstance();
+                      c.set(java.util.Calendar.HOUR_OF_DAY, h);
+                      c.set(java.util.Calendar.MINUTE, m);
+                      c.set(java.util.Calendar.SECOND, 0);
+                      c.set(java.util.Calendar.MILLISECOND, 0);
+                      if (c.getTimeInMillis() <= System.currentTimeMillis()) c.add(java.util.Calendar.DAY_OF_YEAR, 1);
+                      Intent i = new Intent(this, BubbleService.class);
+                      i.setAction("arkan.RUN");
+                      i.putExtra("cmd", cmd);
+                      int fl = PendingIntent.FLAG_UPDATE_CURRENT;
+                      if (Build.VERSION.SDK_INT >= 23) fl |= PendingIntent.FLAG_IMMUTABLE;
+                      PendingIntent pi = PendingIntent.getService(this, Math.abs(cmd.hashCode()), i, fl);
+                      android.app.AlarmManager al = (android.app.AlarmManager) getSystemService(ALARM_SERVICE);
+                      if (al == null) return;
+                      if (Build.VERSION.SDK_INT >= 23) al.setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, c.getTimeInMillis(), pi);
+                      else al.set(android.app.AlarmManager.RTC_WAKEUP, c.getTimeInMillis(), pi);
+                      String k = "sch:" + cmd.hashCode();
+                      prefs().edit().putString(k, h + ":" + m + "|" + cmd).apply();
+                      vcLog("scheduled " + h + ":" + m + " " + cmd);
+                  } catch (Exception e) {}
+              }
+
+              void rearmAll() {
+                  try {
+                      java.util.Map<String, ?> all = prefs().getAll();
+                      for (java.util.Map.Entry<String, ?> en : all.entrySet()) {
+                          String k = en.getKey();
+                          if (k == null || !k.startsWith("sch:")) continue;
+                          String v = String.valueOf(en.getValue());
+                          int bar = v.indexOf('|');
+                          if (bar <= 0) continue;
+                          String hm = v.substring(0, bar);
+                          String cmd = v.substring(bar + 1);
+                          int c2 = hm.indexOf(':');
+                          if (c2 <= 0) continue;
+                          try {
+                              int h = Integer.parseInt(hm.substring(0, c2));
+                              int m = Integer.parseInt(hm.substring(c2 + 1));
+                              scheduleDaily(h, m, cmd);
+                          } catch (Exception e) {}
+                      }
+                  } catch (Exception e) {}
+              }
+              long lastHeardAt = 0L;
+              long stallRepAt = 0L;
+
+              final Runnable vcWatch = new Runnable() {
+                  public void run() {
+                      try {
+                          if (!voiceCmd) return;
+                          long now = System.currentTimeMillis();
+                          long ref = Math.max(listenStart, lastHeardAt);
+                          if (listeningNow && (now - ref > 4000L)) {
+                              vcLog("watchdog stale listen");
+                              try { if (sr != null) { sr.cancel(); sr.destroy(); } } catch (Exception e) {}
+                              sr = null;
+                              listeningNow = false;
+                          }
+                          if (!busy && !vPlaying && listenStart > 0 && (now - listenStart > 20000L) && (now - stallRepAt > 90000L) && (tts == null || !tts.isSpeaking())) {
+                              stallRepAt = now;
+                              vcLog("voice stalled >20s listening=" + listeningNow + " looping=" + looping);
+                              copyReport("\u0627\u0644\u0635\u0648\u062a \u0648\u0627\u0642\u0641 \u0645\u0646 \u0662\u0660 \u062b\u0627\u0646\u064a\u0629\u060c \u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u062a\u0628\u0639\u062a");
+                          }
+                          if (!busy && !vPlaying && !listeningNow && (now - listenStart > 1500L)) {
+                              vcLog("watchdog restart");
+                              looping = true;
+                              startListen();
+                          }
+                      } catch (Exception e) {}
+                      try { ui.postDelayed(this, 1200); } catch (Exception e) {}
+                  }
+              };
 
               void paint(final boolean on) {
                   ui.post(new Runnable() { public void run() {
@@ -997,14 +1313,33 @@ jobs:
                               if (e.getAction() == MotionEvent.ACTION_DOWN) { t0 = System.currentTimeMillis(); return true; }
                               if (e.getAction() == MotionEvent.ACTION_UP) {
                                   long dt = System.currentTimeMillis() - t0;
+                                  vcLog("tap dt=" + dt + " vc=" + voiceCmd + " lis=" + listeningNow + " busy=" + busy);
+                                  if (dt > 1500) { hardClose("\u062f\u0648\u0633 \u0645\u0637\u0648\u0644"); return true; }
                                   if (pendingCmd != null) { takePending(); return true; }
-                                  if (dt > 700) { looping = false; focusOff(); stopSelf(); } else toggleLoop();
+                                  if (voiceCmd) { forceListen(); return true; }
+                                  vcOn();
                                   return true;
                               }
                               return true;
                           }
                       });
                       wm.addView(bubble, lp);
+                  } catch (Exception e) {}
+              }
+
+              void setTouchThrough(final boolean through) {
+                  try {
+                      ui.post(new Runnable() {
+                          public void run() {
+                              try {
+                                  if (bubble == null || wm == null || lp == null) return;
+                                  if (through) lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                                  else lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                                  wm.updateViewLayout(bubble, lp);
+                              } catch (Exception e) {}
+                          }
+                      });
+                      if (through) { try { Thread.sleep(90); } catch (Exception e) {} }
                   } catch (Exception e) {}
               }
 
@@ -1048,20 +1383,8 @@ jobs:
                   ui.post(shakeTick);
               }
 
-              void startListen() {
-                  try {
-                      if (listeningNow) return;
-                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); return; }
-                      if (busy) interruptTurn();
-                      if (!looping) stopVoice();
-                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); return; }
-                      focusOn();
-                      try { if (sr != null) sr.destroy(); } catch (Exception e) {}
-                      sr = null;
-                      gotResult = false;
-                      {
-                          sr = SpeechRecognizer.createSpeechRecognizer(this);
-                          sr.setRecognitionListener(new RecognitionListener() {
+              RecognitionListener makeListener() {
+                  return new RecognitionListener() {
                               public void onReadyForSpeech(Bundle b) {}
                               public void onBeginningOfSpeech() {}
                               public void onRmsChanged(float v) {
@@ -1071,6 +1394,8 @@ jobs:
                                   if (System.currentTimeMillis() - listenStart < 350) return;
                                   if (a < 0.28f) { rmsLevel = 0f; return; }
                                   rmsLevel = a;
+                                  if (a > vcRmsMax) vcRmsMax = a;
+                                  lastHeardAt = System.currentTimeMillis();
                                   startShake();
                               }
                               public void onBufferReceived(byte[] b) {}
@@ -1079,8 +1404,26 @@ jobs:
                               public void onPartialResults(Bundle b) {}
                               public void onError(int e) {
                                   listeningNow = false;
-                                  paint(false);
-                                  if (e == 9 || e == 13) { looping = false; focusOff(); toast("الميك مش مسموح"); return; }
+                                  if (!looping) paint(false);
+                                  if (e == 5 || e == 9) { try { if (sr != null) { sr.destroy(); sr = null; } } catch (Exception ex) {} }
+                                  if (voiceCmd) {
+                                      vcLog("err " + e);
+                                      if (e == 3 || e == 6 || e == 7 || e == 8) {
+                                          vcFails++;
+                                          if (vcFails >= 2 && voiceSrc == 6) {
+                                              voiceSrc = 7;
+                                              vcFails = 0;
+                                              vcLog("switch src -> VOICE_COMMUNICATION");
+                                              toast("\u062c\u0631\u0628\u062a \u0645\u0635\u062f\u0631 \u0635\u0648\u062a \u062a\u0627\u0646\u064a"  );
+                                          }
+                                      } else { vcFails = 0; }
+                                  }
+                                  if (e == 9 || e == 13) {
+                                      long nowT = System.currentTimeMillis();
+                                      if (nowT - micToastAt > 60000L) { micToastAt = nowT; toast("الميك مش مسموح"); }
+                                      if (!voiceCmd) { looping = false; focusOff(); }
+                                      return;
+                                  }
                                   if (gotResult || e == 5) { gotResult = false; if (looping) maybeRestart(); return; }
                                   if (looping) { maybeRestart(); return; }
                                   String m = e == 7 ? "مسمعتش حاجة" : e == 6 ? "مفيش صوت" : ("مشكلة في الميك (" + e + ")");
@@ -1089,17 +1432,49 @@ jobs:
                               public void onResults(Bundle b) {
                                   gotResult = true;
                                   listeningNow = false;
-                                  paint(false);
+                                  if (!looping) paint(false);
                                   String t = "";
                                   try {
                                       ArrayList<String> l = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                                       if (l != null && l.size() > 0) t = l.get(0);
                                   } catch (Exception e) {}
                                   if (t == null || t.trim().length() == 0) { toast("مسمعتش حاجة"); return; }
+                                  if (voiceCmd) {
+                                      if (!vcAccept(t)) { vcLog("skip: " + t); if (looping) maybeRestart(); return; }
+                                      vcLog("cmd: " + t + " stt=" + (System.currentTimeMillis() - listenStart) + "ms");
+                                      lastCmd = t;
+                                      vcFails = 0;
+                                  }
                                   if (tryLocal(t)) { if (looping) maybeRestart(); return; }
+                                  if (voiceCmd) toast("سمعت: " + t);
                                   ask(t);
                               }
-                          });
+                  };
+              }
+
+              void forceListen() {
+                  try {
+                      try { if (sr != null) { sr.cancel(); sr.destroy(); } } catch (Exception e) {}
+                      sr = null;
+                      listeningNow = false;
+                      gotResult = false;
+                      looping = true;
+                      startListen();
+                  } catch (Exception e) {}
+              }
+
+              void startListen() {
+                  try {
+                      if (listeningNow && System.currentTimeMillis() - listenStart < 25000L) return;
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("الميك مش مسموح، افتح أركان ووافق"); paint(false); setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646"); return; }
+                      if (busy) interruptTurn();
+                      if (!looping) stopVoice();
+                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("مفيش خدمة كلام على الفون"); paint(false); return; }
+                      if (!voiceCmd) focusOn();
+                      gotResult = false;
+                      if (sr == null) {
+                          sr = SpeechRecognizer.createSpeechRecognizer(this);
+                          sr.setRecognitionListener(makeListener());
                       }
                       Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                       i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -1107,11 +1482,18 @@ jobs:
                       i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-EG");
                       i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
                       i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+                      if (voiceCmd) {
+                          try {
+                              i.putExtra("android.speech.extra.AUDIO_SOURCE", voiceSrc);
+                              i.putExtra("android.speech.extra.PREFER_OFFLINE", false);
+                          } catch (Exception e) {}
+                      }
                       listeningNow = true;
                       rmsLevel = 0f;
                       paint(true);
                       startShake();
                       listenStart = System.currentTimeMillis();
+                      lastHeardAt = listenStart;
                       sr.startListening(i);
                   } catch (Exception e) { listeningNow = false; paint(false); toast("الميك مش شغال"); }
               }
@@ -1168,28 +1550,55 @@ jobs:
               void ask0(final String text, final int depth) {
                   busy = true;
                   hadCmd = false;
-                  if (depth == 0) { stepLog = ""; loopSeen.clear(); hardFail = false; }
+                  if (depth == 0) { stepLog = ""; loopSeen.clear(); hardFail = false; recipe.clear(); curRootKey = recKey(text); }
                   cancelled = false;
                   final int myGen = ++turnGen;
                   firstTurnChunk = true;
                   muted = false;
                   firstPlay = true;
                   tAskStart = System.currentTimeMillis();
+                  if (depth == 0) { tTurnStart = tAskStart; tFirstChunkMs = 0; tTotalMs = 0; stepCount = 0; }
                   pendingCmd = null; pendingDesc = ""; setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
                   stopVoice();
+                  try {
+                      ui.postDelayed(new Runnable() { public void run() {
+                          try {
+                              if (myGen == turnGen && busy) {
+                                  vcLog("turn slow >30s");
+                                  copyReport("\u0627\u0644\u0637\u0644\u0628 \u0648\u0627\u0642\u0641 \u0645\u0646 30 \u062b\u0627\u0646\u064a\u0629\u060c \u0627\u0644\u062a\u0641\u0627\u0635\u064a\u0644 \u0627\u062a\u0646\u0633\u062e\u062a");
+                              }
+                          } catch (Exception e) {}
+                      } }, 30000);
+                  } catch (Exception e) {}
                   new Thread(new Runnable() { public void run() {
                       try {
+                          if (depth == 0 && curRootKey != null && curRootKey.length() > 3) {
+                              String rp = prefs().getString("rec:" + curRootKey, null);
+                              if (rp != null) {
+                                  String sg0 = ArkanService.sig();
+                                  boolean ok = replay(rp);
+                                  String sg1 = ArkanService.sig();
+                                  vcLog("recipe replay ok=" + ok + " changed=" + (!sg0.equals(sg1)));
+                                  if (ok && !sg0.equals(sg1)) {
+                                      try { if (tts != null) tts.speak("\u062a\u0645", TextToSpeech.QUEUE_FLUSH, null, "rp"); } catch (Exception e) {}
+                                      busy = false;
+                                      setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
+                                      if (looping) maybeRestart();
+                                      return;
+                                  }
+                              }
+                          }
                           if (convId == null) convId = ensureConv();
                           if (convId == null) { toast("مش مسجل دخول، افتح أركان مرة"); return; }
                           String sendText = text;
                           String low = text == null ? "" : text.toLowerCase();
                           String scr0 = "";
-                          if (wantsScreen(low)) { try { scr0 = ArkanService.read(); } catch (Exception e) {} }
+                          if (wantsScreen(low) || voiceCmd) { try { scr0 = ArkanService.read(); } catch (Exception e) {} }
                           if (scr0 != null && scr0.trim().length() > 0) {
-                              if (scr0.length() > 1800) scr0 = scr0.substring(0, 1800);
+                              if (scr0.length() > 1200) scr0 = scr0.substring(0, 1200);
                               sendText = text + "\n\n[\u0645\u062d\u062a\u0648\u0649 \u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629]\n" + scr0.trim();
                           }
-                          String body = new JSONObject().put("content", sendText).put("stream", true).put("phone", true).toString();
+                          String body = new JSONObject().put("content", sendText).put("stream", true).put("phone", true).put("noHistory", voiceCmd && depth == 0).toString();
                           HttpURLConnection c = (HttpURLConnection) new URL(BASE + "/api/conversations/" + convId + "/messages").openConnection();
                           curConn = c;
                           c.setRequestMethod("POST");
@@ -1217,6 +1626,7 @@ jobs:
                                   JSONObject o2 = new JSONObject(line);
                                   if (o2.has("error")) { if (!stale) toast(String.valueOf(o2.opt("error"))); break; }
                                   if (o2.has("t") && !stale) {
+                                      if (tFirstChunkMs == 0) tFirstChunkMs = System.currentTimeMillis() - tTurnStart;
                                       acc += o2.optString("t");
                                       if (acc.indexOf("[[phone:") >= 0) {
                                           try {
@@ -1239,12 +1649,15 @@ jobs:
                       } finally {
                           if (myGen == turnGen) {
                               busy = false;
+                              tTotalMs = System.currentTimeMillis() - tTurnStart;
                               try { curConn = null; } catch (Exception e) {}
-                              boolean cont = hadCmd && depth < 2;
+                              boolean cont = hadCmd && depth < 7;
+                              if (!cont && curRootKey != null && curRootKey.length() > 3 && hadCmd && !hardFail && recipe.size() > 0) saveRecipe(curRootKey);
                               if (cont) {
                                   String scr = "";
+                                  try { Thread.sleep(700); } catch (Exception e) {}
                                   try { scr = ArkanService.read(); } catch (Exception e) {}
-                                  if (scr.length() > 1800) scr = scr.substring(0, 1800);
+                                  if (scr.length() > 2500) scr = scr.substring(0, 2500);
                                   ask0("[\u0646\u062a\u0627\u0626\u062c \u0627\u0644\u062c\u0647\u0627\u0632]\n" + stepLog + (failLine.length() > 0 ? "\n[\u0641\u0634\u0644] \u0643\u0644 \u0627\u0644\u0645\u062d\u0627\u0648\u0644\u0627\u062a \u0641\u0634\u0644\u062a. " + failLine + "\n\u0642\u0648\u0644 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0627\u0644\u0633\u0628\u0628 \u062f\u0647 \u0628\u062c\u0645\u0644\u0629 \u0648\u0627\u062d\u062f\u0629 \u0648\u0645\u062a\u0642\u0648\u0644\u0634 \u0625\u0646 \u0627\u0644\u0645\u0647\u0645\u0629 \u0646\u062c\u062d\u062a\u060c \u0648\u0628\u0644\u0627\u0634 \u0623\u0648\u0627\u0645\u0631 \u062a\u0627\u0646\u064a\u0629." : "") + "\n[\u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629]\n" + scr + "\n\u0643\u0645\u0651\u0644 \u0627\u0644\u0645\u0647\u0645\u0629. \u0644\u0648 \u062e\u0644\u0635\u062a \u0642\u0648\u0644 \u062e\u0644\u0635 \u0648\u0628\u0644\u0627\u0634 \u0623\u0648\u0627\u0645\u0631.", depth + 1);
                               } else if (looping) maybeRestart();
                           } else {
@@ -1263,12 +1676,12 @@ jobs:
               void maybeRestart() {
                   ui.postDelayed(new Runnable() { public void run() {
                       try {
-                          if (!looping || busy) return;
-                          if (vPlaying) return;
-                          if (tts != null && tts.isSpeaking()) return;
+                          if (!looping || busy) { paint(false); return; }
+                          if (vPlaying) { paint(false); return; }
+                          if (tts != null && tts.isSpeaking()) { paint(false); return; }
                           startListen();
                       } catch (Exception e) {}
-                  } }, 400);
+                  } }, 120);
               }
 
               void toggleLoop() {
@@ -1292,7 +1705,15 @@ jobs:
                       Matcher m = TAG.matcher(acc);
                       if (from > 0 && from <= acc.length()) m.region(from, acc.length());
                       while (m.find() && n < 12) {
-                          try { run(new JSONObject(m.group(1))); hadCmd = true; n++; } catch (Exception e) {}
+                          try {
+                              JSONObject cj = new JSONObject(m.group(1));
+                              if (!RISKY.contains(cj.optString("a"))) recipe.add(cj.toString());
+                              lastTag = cj.toString();
+                              run(cj);
+                              hadCmd = true;
+                              stepCount++;
+                              n++;
+                          } catch (Exception e) {}
                           pos = m.end();
                           if (pendingCmd != null || hardFail) break;
                           try { Thread.sleep(150); } catch (Exception e) {}
@@ -1366,15 +1787,35 @@ jobs:
                   } catch (Exception e) {}
               }
 
+              static String arNorm(String s) {
+                  if (s == null) return "";
+                  String n = s.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+                             .replace('ة', 'ه').replace('ى', 'ي')
+                             .replace("ال", " ");
+                  n = n.replaceAll("[\u064B-\u0652\u0640]", "");
+                  return n.replaceAll("\\s+", " ").trim();
+              }
+
               boolean tryLocal(String t) {
                   try {
                       String raw = t == null ? "" : t.trim();
                       if (raw.length() == 0) return false;
                       String n = raw.toLowerCase().trim().replace("\u0640", "");
+                      final boolean saidArkan = n.contains("\u064a\u0627 \u0627\u0631\u0643\u0627\u0646") || n.contains("\u0627\u0631\u0643\u0627\u0646");
                       n = n.replace("\u064a\u0627 \u0627\u0631\u0643\u0627\u0646", " ").replace("\u0627\u0631\u0643\u0627\u0646", " ");
                       n = n.replaceAll("\\s+", " ").trim();
                       if (n.length() < 2) return false;
-                      if (n.equals("\u0627\u0642\u0641\u0644") || n.startsWith("\u0627\u0642\u0641\u0644 ")) { exec(new JSONObject("{\"a\":\"close\"}")); return true; }
+                      if (n.equals("\u0627\u0642\u0641\u0644") || n.equals("\u0627\u0642\u0641\u0644 \u062e\u0644\u0627\u0635") || n.equals("\u0627\u0642\u0641\u0644 \u0628\u0642\u0649") || n.equals("\u0627\u0642\u0641\u0644 \u0643\u062f\u0647")) {
+                          if (voiceCmd && !saidArkan) { vcLog("bare close ignored"); toast("لو عايز تقفلني قول: اقفل يا أركان"); return true; }
+                          hardClose("\u0623\u0645\u0631 \u0627\u0642\u0641\u0644"); return true;
+                      }
+                      if (n.startsWith("\u0627\u0642\u0641\u0644 ") && (n.contains("\u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062c") || n.contains("\u0627\u0644\u062a\u0637\u0628\u064a\u0642") || n.contains("\u0646\u0641\u0633\u0643") || n.contains("\u0627\u0631\u0643\u0627\u0646"))) { hardClose("\u0623\u0645\u0631 \u0627\u0642\u0641\u0644"); return true; }
+                      String nn = arNorm(n);
+                      if (nn.contains("\u0627\u0648\u0627\u0645\u0631") && nn.contains("\u0635\u0648\u062a")) { vcOn(); return true; }
+                      if ((n.contains("\u0634\u063a\u0644") || n.contains("\u0641\u062a\u062d") || n.contains("\u0639\u0644\u0649")) && (n.contains("\u0627\u0633\u062a\u0645\u0627\u0639") || n.contains("\u0627\u0644\u0635\u0648\u062a"))) { vcOn(); return true; }
+                      if ((nn.contains("\u0648\u0642\u0641") || nn.contains("\u0642\u0641\u0644")) && nn.contains("\u0627\u0633\u062a\u0645\u0627\u0639")) { vcOff("\u0623\u0645\u0631 \u0648\u0642\u0641 \u0627\u0644\u0627\u0633\u062a\u0645\u0627\u0639"); return true; }
+                      if (n.contains("\u0648\u0636\u0639 \u0627\u0644\u0623\u0648\u0627\u0645\u0631") || n.contains("\u0627\u0648\u0627\u0645\u0631 \u0635\u0648\u062a\u064a\u0647") || n.contains("\u0623\u0648\u0627\u0645\u0631 \u0635\u0648\u062a\u064a\u0629") || n.contains("voice commands")) { vcOn(); return true; }
+                      if (n.contains("\u0648\u0642\u0641 \u0627\u0644\u0627\u0633\u062a\u0645\u0627\u0639") || n.contains("\u0627\u0642\u0641\u0644 \u0627\u0644\u0627\u0633\u062a\u0645\u0627\u0639") || n.contains("\u0627\u0642\u0641\u0644 \u0648\u0636\u0639")) { vcOff("\u0623\u0645\u0631 \u0648\u0642\u0641 \u0627\u0644\u0627\u0633\u062a\u0645\u0627\u0639"); return true; }
                       if (n.contains("\u0639\u0644\u064a \u0627\u0644\u0635\u0648\u062a") || n.contains("\u0627\u0631\u0641\u0639 \u0627\u0644\u0635\u0648\u062a") || n.contains("\u0632\u0648\u062f \u0627\u0644\u0635\u0648\u062a")) { volCmd("up"); return true; }
                       if (n.contains("\u0648\u0637\u064a \u0627\u0644\u0635\u0648\u062a") || n.contains("\u0642\u0644\u0644 \u0627\u0644\u0635\u0648\u062a") || n.contains("\u0646\u0632\u0644 \u0627\u0644\u0635\u0648\u062a")) { volCmd("down"); return true; }
                       if (n.equals("\u0627\u0643\u062a\u0645") || n.contains("\u0627\u0643\u062a\u0645 \u0627\u0644\u0635\u0648\u062a")) { volCmd("mute"); return true; }
@@ -1383,9 +1824,50 @@ jobs:
                           ArkanService.scroll(!up);
                           return true;
                       }
+                      if (n.contains("\u0627\u0646\u0633\u062e \u0627\u0644\u062a\u0642\u0631\u064a\u0631") || n.equals("\u0627\u0644\u062a\u0642\u0631\u064a\u0631") || n.contains("\u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0635\u0648\u062a")) {
+                          copyReport("\u0627\u0644\u062a\u0642\u0631\u064a\u0631 \u0627\u062a\u0646\u0633\u062e");
+                          return true;
+                      }
+                      if (n.equals("\u0627\u0628\u062d\u062b") || n.equals("\u0628\u062d\u062b") || n.equals("\u062f\u0648\u0631") || n.equals("\u062f\u0648\u0631 \u064a\u0627 \u0623\u0631\u0643\u0627\u0646") || n.equals("\u062f\u0648\u0631 \u064a\u0627 \u0627\u0631\u0643\u0627\u0646")) {
+                          boolean ok2 = ArkanService.imeEnter();
+                          toast(ok2 ? "\u0628\u062d\u062b\u062a" : "\u0645\u0634 \u0644\u0627\u0642\u064a \u0632\u0631 \u0627\u0644\u0628\u062d\u062b");
+                          return true;
+                      }
+                      if (nn.contains("\u0639\u0644\u0627\u0645\u0647 \u0627\u0644\u0628\u062d\u062b") || nn.contains("\u0639\u0644\u0627\u0645\u0629 \u0627\u0644\u0628\u062d\u062b") || n.contains("\u0632\u0631\u0627\u0631 \u0627\u0644\u0628\u062d\u062b") || n.contains("\u0632\u0631 \u0627\u0644\u0628\u062d\u062b")) {
+                          boolean ok = ArkanService.clickDesc("\u0628\u062d\u062b") || ArkanService.clickDesc("Search")
+                                  || ArkanService.click("\u0628\u062d\u062b") || ArkanService.click("Search");
+                          toast(ok ? "\u062f\u0648\u0633\u062a \u0639\u0644\u0649 \u0627\u0644\u0628\u062d\u062b" : "\u0645\u0634 \u0644\u0627\u0642\u064a \u0632\u0631 \u0627\u0644\u0628\u062d\u062b");
+                          return true;
+                      }
                       if (n.equals("\u0631\u062c\u0648\u0639") || n.equals("\u0627\u0631\u062c\u0639") || n.equals("back")) { ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK); return true; }
                       if (n.equals("\u0627\u0644\u0631\u064a\u0633\u064a\u0647") || n.equals("\u0627\u0644\u0634\u0627\u0634\u0647 \u0627\u0644\u0631\u064a\u0633\u064a\u0647") || n.equals("home")) { ArkanService.act(AccessibilityService.GLOBAL_ACTION_HOME); return true; }
                       if (n.equals("\u0627\u0644\u062a\u0637\u0628\u064a\u0642\u0627\u062a") || n.equals("\u0627\u0644\u0645\u0647\u0627\u0645") || n.equals("recents")) { ArkanService.act(AccessibilityService.GLOBAL_ACTION_RECENTS); return true; }
+                      // أوامر الجهاز المباشرة: تتنفذ محليًا من غير سيرفر
+                      java.util.regex.Matcher mc = java.util.regex.Pattern.compile("^\\s*(?:\\u062f\\u0648\\u0633|\\u0627\\u0636\\u063a\\u0637)(?:\\u0644\\u064a)?\\s*(?:\\u0639\\u0644\\u064a|\\u0639\\u0644\\u0649|\\u0639\\u0644\\u0627|\\u0641\\u064a|\\u0641)?\\s*(.+)$").matcher(raw);
+                      if (mc.find()) {
+                          String target = mc.group(1).trim();
+                          if (target.length() > 0) {
+                              boolean okc = ArkanService.click(target);
+                              if (!okc && target.startsWith("ال") && target.length() > 3) okc = ArkanService.click(target.substring(2));
+                              if (okc) { toast("دوست على: " + target); return true; }
+                          }
+                      }
+                      java.util.regex.Matcher mt = java.util.regex.Pattern.compile("^\\s*(?:\\u0627\\u0643\\u062a\\u0628|\\u0643\\u062a\\u0628)(?:\\u0644\\u064a)?\\s+(.+)$").matcher(raw);
+                      if (mt.find()) {
+                          String txt = mt.group(1).trim();
+                          if (txt.length() > 0 && ArkanService.type(txt)) { toast("كتبت: " + txt); return true; }
+                      }
+                      if (nn.contains("\\u0634\\u0627\\u062a") || nn.contains("\\u0645\\u062d\\u0627\\u062f\\u062b")) {
+                          java.util.regex.Matcher mo = java.util.regex.Pattern.compile("^\\s*(?:\\u062e\\u0634|\\u0631\\u0648\\u062d|\\u0627\\u062f\\u062e\\u0644|\\u0627\\u0641\\u062a\\u062d|\\u0643\\u0644\\u0645)\\s*(?:\\u0639\\u0644\\u064a|\\u0639\\u0644\\u0649|\\u0641\\u064a|\\u0641)?\\s*(?:\\u0627\\u0644)?(?:\\u0634\\u0627\\u062a|\\u0645\\u062d\\u0627\\u062f\\u062b\\u0629|\\u0645\\u062d\\u0627\\u062f\\u062b\\u0647)?\\s*(?:\\u0628\\u062a\\u0627\\u0639|\\u0628\\u062a\\u0627\\u0639\\u0629|\\u0645\\u0639)?\\s*(.+)$").matcher(raw);
+                          if (mo.find()) {
+                              String target = mo.group(1).trim();
+                              if (target.length() > 1) {
+                                  boolean okc = ArkanService.click(target);
+                                  if (!okc && target.startsWith("ال") && target.length() > 3) okc = ArkanService.click(target.substring(2));
+                                  if (okc) { toast("فتحت: " + target); return true; }
+                              }
+                          }
+                      }
                       String[] pres = { "\u0627\u0641\u062a\u062d ", "\u0634\u063a\u0644 ", "open " };
                       for (int i = 0; i < pres.length; i++) {
                           if (!n.startsWith(pres[i])) continue;
@@ -1427,8 +1909,30 @@ jobs:
                   return false;
               }
 
+              static final String[] SEND_WORDS = {
+                  "\u0627\u0631\u0633\u0627\u0644", "\u0627\u0628\u0639\u062a", "\u0628\u0639\u062a", "send",
+                  "\u0646\u0634\u0631", "post", "\u0645\u0634\u0627\u0631\u0643\u0647", "\u0634\u0627\u0631\u0643", "share", "publish",
+                  "\u062d\u0630\u0641", "delete", "\u0645\u0633\u062d", "remove", "\u062d\u0638\u0631", "block",
+                  "\u0627\u0628\u0644\u0627\u063a", "report", "\u0627\u062a\u0635\u0627\u0644", "call"
+              };
+
+              boolean sendLike(String txt) {
+                  try {
+                      if (txt == null) return false;
+                      String n = ArkanService.normAr(txt.toLowerCase().trim());
+                      if (n.length() == 0) return false;
+                      for (int i = 0; i < SEND_WORDS.length; i++) {
+                          String w = ArkanService.normAr(SEND_WORDS[i]);
+                          if (w.length() < 2) continue;
+                          if (n.equals(w) || n.startsWith(w + " ")) return true;
+                          if (w.length() >= 4 && n.contains(w)) return true;
+                      }
+                  } catch (Exception e) {}
+                  return false;
+              }
+
               static final java.util.HashSet<String> RISKY = new java.util.HashSet<String>(
-                      java.util.Arrays.asList("sms", "whatsapp", "type", "click", "url", "dial"));
+                      java.util.Arrays.asList("sms", "whatsapp", "url", "dial", "exit"));
 
               String describe(JSONObject c) {
                   String a = c.optString("a");
@@ -1438,6 +1942,7 @@ jobs:
                   if (a.equals("click")) return "\u064a\u062f\u0648\u0633 \u0639\u0644\u0649: " + c.optString("v");
                   if (a.equals("url")) return "\u064a\u0641\u062a\u062d \u0631\u0627\u0628\u0637: " + c.optString("v");
                   if (a.equals("dial")) return "\u064a\u062a\u0635\u0644 \u0628\u0640 " + c.optString("v");
+                  if (a.equals("exit")) return "\u064a\u0642\u0641\u0644 \u0623\u0631\u0643\u0627\u0646";
                   return a;
               }
 
@@ -1448,10 +1953,15 @@ jobs:
               void run(JSONObject c) {
                   String a = c.optString("a");
                   if (a.length() == 0) return;
+                  if (a.equals("click") && sendLike(c.optString("v"))) { confirm(c, "\u0647\u064a\u0628\u0639\u062a/\u064a\u0646\u0634\u0631: " + c.optString("v")); return; }
                   if (!RISKY.contains(a)) { execWithRecovery(c); return; }
+                  confirm(c, describe(c));
+              }
+
+              void confirm(final JSONObject c, String desc) {
                   pendingCmd = c;
                   pendingAt = System.currentTimeMillis();
-                  pendingDesc = describe(c);
+                  pendingDesc = desc;
                   setBubbleText("\u25c6 \u0645\u0648\u0627\u0641\u0642\u061f");
                   toast(pendingDesc + " \u2014 \u062f\u0648\u0633 \u0639\u0644\u0649 \u0627\u0644\u062f\u0627\u064a\u0631\u0629 \u0639\u0634\u0627\u0646 \u0645\u0648\u0627\u0641\u0642");
                   ui.postDelayed(new Runnable() { public void run() {
@@ -1515,6 +2025,8 @@ jobs:
               }
 
               java.util.HashMap<String,Integer> loopSeen = new java.util.HashMap<String,Integer>();
+              volatile String lastCmd = "";
+              volatile String lastTag = "";
               volatile String failLine = "";
               volatile boolean hardFail = false;
 
@@ -1542,10 +2054,57 @@ jobs:
                   {"@A13", "\u0627\u0644\u0623\u0645\u0631 \u0641\u0634\u0644"}
               };
 
+              String buildReport() {
+                  StringBuilder sb2 = new StringBuilder();
+                  try {
+                      sb2.append("mode=").append(voiceCmd ? "voice" : "normal").append(" pkg=").append(ArkanService.pkg()).append("\n");
+                      if (lastCmd.length() > 0) sb2.append("lastCmd: ").append(lastCmd).append("\n");
+                      if (lastTag.length() > 0) sb2.append("lastTag: ").append(lastTag).append("\n");
+                      if (failLine.length() > 0) sb2.append("fail: ").append(failLine).append("\n");
+                      sb2.append("timing: first=").append(tFirstChunkMs).append("ms total=").append(tTotalMs).append("ms steps=").append(stepCount).append("\n---\n");
+                  } catch (Exception e2) {}
+                  try { if (stepLog.length() > 0) sb2.append(stepLog).append("\n---\n"); } catch (Exception e2) {}
+                  synchronized (vcLogList) { for (int i = 0; i < vcLogList.size(); i++) sb2.append(vcLogList.get(i)).append("\n"); }
+                  return sb2.toString();
+              }
+
+              void copyReport(String msg) {
+                  final String rep = buildReport();
+                  try {
+                      android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                      cm.setPrimaryClip(android.content.ClipData.newPlainText("arkan", rep));
+                      toast(msg);
+                  } catch (Exception e) { toast("\u0645\u0634 \u0642\u0627\u062f\u0631 \u0623\u0646\u0633\u062e"); }
+                  postDebug(rep);
+              }
+
+              void postDebug(final String report) {
+                  new Thread(new Runnable() { public void run() {
+                      try {
+                          JSONObject o = new JSONObject();
+                          o.put("from", "phone");
+                          o.put("cmd", lastCmd);
+                          o.put("report", report);
+                          http("POST", "/api/debug", o.toString());
+                      } catch (Exception e) {}
+                  } }).start();
+              }
+
               String failText(String code) {
                   String k = failReason(code);
                   for (int i = 0; i < FAIL_TXT.length; i++) if (FAIL_TXT[i][0].equals(k)) return FAIL_TXT[i][1];
                   return FAIL_TXT[FAIL_TXT.length - 1][1];
+              }
+
+              String failDetail(String a, String v, String err) {
+                  String e = err == null ? "" : err;
+                  String base = failText(e);
+                  try {
+                      if (v != null && v.length() > 0 && (e.equals("ELEMENT_NOT_FOUND") || e.equals("CLICK_NO_EFFECT") || e.equals("SCREEN_UNCHANGED") || e.equals("TEXT_NOT_VISIBLE")))
+                          base = base + " (" + v + ")";
+                      if (e.length() > 0 && failReason(e).equals("@A13")) base = base + " [" + a + " " + e + "]";
+                  } catch (Exception ex) {}
+                  return base;
               }
 
               boolean retryable(String a, String err) {
@@ -1559,7 +2118,7 @@ jobs:
 
               JSONObject alt(String a, boolean ok, String ev, String err, String sigBefore) {
                   if (!ok) return res(a, false, "", err);
-                  if (ArkanService.waitSig(sigBefore, 1800)) return res(a, true, ev, null);
+                  if (ArkanService.waitSig(sigBefore, 2600)) return res(a, true, ev, null);
                   return res(a, false, "pkg=" + ArkanService.pkg(), err);
               }
 
@@ -1603,6 +2162,14 @@ jobs:
                   } catch (Exception e) { return res(a, false, "", err); }
               }
 
+              boolean storePkg(String p) {
+                  if (p == null || p.length() == 0) return false;
+                  String q = p.toLowerCase();
+                  return q.contains("vending") || q.contains("market") || q.contains("chrome")
+                          || q.contains("firefox") || q.contains("sbrowser") || q.contains("opera")
+                          || q.contains("browser") || q.contains("duckduckgo") || q.contains("yandex");
+              }
+
               JSONObject execWithRecovery(JSONObject c) {
                   String a = c.optString("a");
                   String v = c.optString("v");
@@ -1612,12 +2179,20 @@ jobs:
                   if (cnt != null && cnt.intValue() >= 2) {
                       JSONObject r0 = res(a, false, "", "LOOP_BLOCKED");
                       noteResult(r0);
-                      failLine = failText("LOOP_BLOCKED");
+                      failLine = failDetail(a, v, "LOOP_BLOCKED");
                       hardFail = true;
                       toast(failLine);
+                      copyReport(failLine + " \u2014 \u0627\u0644\u062a\u0641\u0627\u0635\u064a\u0644 \u0627\u062a\u0646\u0633\u062e\u062a\u060c \u0627\u0644\u0635\u0642\u0647\u0627 \u0644\u064a\u0647\u0646\u0627");
                       return r0;
                   }
                   JSONObject r = exec(c);
+                  if (a.equals("click") && r.optBoolean("ok") && storePkg(ArkanService.pkg())) {
+                      String landed = ArkanService.pkg();
+                      ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK);
+                      try { Thread.sleep(350); } catch (Exception e) {}
+                      toast("\u0631\u062c\u0639\u062a \u0645\u0646 \u0627\u0644\u0645\u062a\u062c\u0631");
+                      r = res(a, false, "landed=" + landed + " pkg=" + ArkanService.pkg(), "BLOCKED_STORE");
+                  }
                   noteResult(r);
                   if (r.optBoolean("ok")) { loopSeen.put(guard, Integer.valueOf(0)); return r; }
                   String err = r.optString("error");
@@ -1637,9 +2212,10 @@ jobs:
                   if (cnt == null) loopSeen.put(guard, Integer.valueOf(1));
                   else loopSeen.put(guard, Integer.valueOf(cnt.intValue() + 1));
                   if (tries > 0) {
-                      failLine = failText(err);
+                      failLine = failDetail(a, v, err);
                       hardFail = true;
                       toast(failLine);
+                      copyReport(failLine + " \u2014 \u0627\u0644\u062a\u0641\u0627\u0635\u064a\u0644 \u0627\u062a\u0646\u0633\u062e\u062a\u060c \u0627\u0644\u0635\u0642\u0647\u0627 \u0644\u064a\u0647\u0646\u0627");
                   }
                   return r;
               }
@@ -1649,6 +2225,7 @@ jobs:
                   String pkgBefore = ArkanService.pkg();
                   String sigBefore = ArkanService.sig();
                   String want = c.optString("p");
+                  setTouchThrough(true);
                   try {
                       if (want.length() > 0 && !a.equals("open_app") && !a.equals("home") && !a.equals("close") && !a.equals("vol")) {
                           if (!ArkanService.isForeground(want)) return res(a, false, "pkg=" + pkgBefore, "ACTIVE_PKG_MISMATCH");
@@ -1714,7 +2291,7 @@ jobs:
                       if (a.equals("click")) {
                           String txt = c.optString("v");
                           if (!ArkanService.click(txt)) return res(a, false, "pkg=" + pkgBefore, "ELEMENT_NOT_FOUND");
-                          if (ArkanService.waitSig(sigBefore, 1800)) return res(a, true, "pkg=" + ArkanService.pkg(), null);
+                          if (ArkanService.waitSig(sigBefore, 2600)) return res(a, true, "pkg=" + ArkanService.pkg(), null);
                           return res(a, false, "pkg=" + ArkanService.pkg(), "CLICK_NO_EFFECT");
                       }
                       if (a.equals("type")) {
@@ -1730,10 +2307,54 @@ jobs:
                           return res(a, false, "pkg=" + ArkanService.pkg(), "SCROLL_NO_EFFECT");
                       }
                       if (a.equals("close")) {
-                          looping = false;
-                          try { if (sr != null) sr.stopListening(); } catch (Exception e) {}
-                          stopVoice(); focusOff(); stopSelf();
+                          boolean ok = ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK);
+                          return res(a, ok, "pkg=" + ArkanService.pkg(), ok ? null : "BACK_FAILED");
+                      }
+                      if (a.equals("exit")) {
+                          if (voiceCmd) {
+                              vcLog("exit ignored (voice mode)");
+                              return res(a, true, "still_listening", null);
+                          }
+                          hardClose("\u0627\u0644\u0645\u0648\u062f\u064a\u0644");
                           return res(a, true, "closed", null);
+                      }
+                      if (a.equals("schedule")) {
+                          String vv = c.optString("v");
+                          String tt = c.optString("t");
+                          if (vv.length() == 0 || tt.length() == 0) return res(a, false, "", "BAD_SCHEDULE");
+                          int h = 9, mi = 0;
+                          try {
+                              String[] parts = vv.split(":");
+                              h = Integer.parseInt(parts[0].trim());
+                              if (parts.length > 1) mi = Integer.parseInt(parts[1].trim());
+                          } catch (Exception e) { return res(a, false, "", "BAD_TIME"); }
+                          if (h < 0 || h > 23 || mi < 0 || mi > 59) return res(a, false, "", "BAD_TIME");
+                          scheduleDaily(h, mi, tt);
+                          return res(a, true, "daily " + h + ":" + mi + " " + tt, null);
+                      }
+                      if (a.equals("wait")) {
+                          int ms = 800;
+                          try { ms = Integer.parseInt(c.optString("v")); } catch (Exception e) {}
+                          if (ms < 100) ms = 100;
+                          if (ms > 3000) ms = 3000;
+                          try { Thread.sleep(ms); } catch (Exception e) {}
+                          return res(a, true, "waited " + ms, null);
+                      }
+                      if (a.equals("enter")) {
+                          StringBuilder tr = new StringBuilder();
+                          long t0 = System.currentTimeMillis();
+                          boolean r1 = ArkanService.imeActionOnly();
+                          tr.append("ime=").append(r1);
+                          if (r1 && ArkanService.waitSig(sigBefore, 1600)) { vcLog("enter ok via ime " + (System.currentTimeMillis() - t0) + "ms"); return res(a, true, "via_ime", null); }
+                          if (ArkanService.waitSig(sigBefore, 200)) return res(a, true, "results_after_type", null);
+                          boolean r2 = ArkanService.keyboardKey();
+                          tr.append(" kb=").append(r2);
+                          if (r2 && ArkanService.waitSig(sigBefore, 1800)) { vcLog("enter ok via keyboard key " + (System.currentTimeMillis() - t0) + "ms"); return res(a, true, "via_keyboard_key", null); }
+                          boolean r3 = ArkanService.pageSearchBtn();
+                          tr.append(" btn=").append(r3);
+                          if (r3 && ArkanService.waitSig(sigBefore, 1800)) { vcLog("enter ok via page button " + (System.currentTimeMillis() - t0) + "ms"); return res(a, true, "via_page_button", null); }
+                          vcLog("enter failed " + tr + " " + (System.currentTimeMillis() - t0) + "ms");
+                          return res(a, false, tr.toString() + " pkg=" + ArkanService.pkg(), "ENTER_NO_EFFECT");
                       }
                       if (a.equals("vol")) {
                           if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -1746,6 +2367,8 @@ jobs:
                       return res(a, false, "", "UNKNOWN_ACTION");
                   } catch (Exception e) {
                       return res(a, false, "pkg=" + pkgBefore, String.valueOf(e.getMessage()));
+                  } finally {
+                      setTouchThrough(false);
                   }
               }
 
@@ -1967,6 +2590,163 @@ jobs:
               void interruptTurn() {
                   cancelled = true;
                   stopVoice();
+              }
+
+              static final String[] VC_KEYS = {
+                  "\u0627\u0641\u062a\u062d", "\u0627\u0642\u0641\u0644", "\u0627\u0646\u0632\u0644", "\u0627\u0637\u0644\u0639", "\u0641\u0648\u0642", "\u062a\u062d\u062a", "\u062f\u0648\u0633", "\u0627\u0636\u063a\u0637", "\u0627\u0643\u062a\u0628", "\u0627\u0628\u0639\u062a",
+                  "\u062f\u0648\u0631", "\u0627\u0628\u062d\u062b", "\u0634\u063a\u0644", "\u0648\u0642\u0641", "\u0627\u0631\u062c\u0639", "\u0627\u0644\u0631\u0626\u064a\u0633\u064a\u0629", "\u0627\u0644\u062a\u0637\u0628\u064a\u0642\u0627\u062a", "\u0643\u0644\u0645", "\u0627\u062a\u0635\u0644", "\u0635\u0648\u062a",
+                  "\u0627\u0633\u0643\u062a", "\u0627\u0642\u0631\u0627", "\u0627\u0646\u0633\u062e", "\u062a\u0642\u0631\u064a\u0631", "\u0634\u0648\u0641", "\u0635\u0648\u0631", "\u0633\u0643\u0631\u0648\u0644", "\u064a\u0627 \u0627\u0631\u0643\u0627\u0646"
+              };
+
+              void vcLog(String line) {
+                  try {
+                      long t = System.currentTimeMillis();
+                      String ts = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date(t));
+                      vcLogList.add(ts + " " + line);
+                      while (vcLogList.size() > 40) vcLogList.remove(0);
+                  } catch (Exception e) {}
+              }
+
+              String srcName(int v) {
+                  if (v == 6) return "VOICE_RECOGNITION";
+                  if (v == 7) return "VOICE_COMMUNICATION";
+                  if (v == 1) return "MIC";
+                  return "SRC_" + v;
+              }
+
+              boolean vcAccept(String t) {
+                  String n = t == null ? "" : t.trim().toLowerCase();
+                  if (n.length() < 2) return false;
+                  for (int i = 0; i < VC_KEYS.length; i++) if (n.contains(VC_KEYS[i])) return true;
+                  return false;
+              }
+
+              void vcOn() {
+                  try {
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { toast("\u0627\u0644\u0645\u064a\u0643 \u0645\u0634 \u0645\u0633\u0645\u0648\u062d"); return; }
+                      if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("\u0645\u0641\u064a\u0634 \u062e\u062f\u0645\u0629 \u0643\u0644\u0627\u0645 \u0639\u0644\u0649 \u0627\u0644\u0641\u0648\u0646"); return; }
+                      voiceCmd = true;
+                      looping = true;
+                      try { prefs().edit().putBoolean("vc", true).apply(); } catch (Exception e) {}
+                      try { if (sr != null) { sr.cancel(); sr.destroy(); } } catch (Exception e) {}
+                      sr = null;
+                      listeningNow = false;
+                      gotResult = false;
+                      vcFails = 0;
+                      vcRmsMax = 0f;
+                      vcLog("mode ON src=" + srcName(voiceSrc));
+                      setBubbleText("\u25c6 \u0628\u064a\u0633\u0645\u0639");
+                      updateNotif();
+                      toast("\u0648\u0636\u0639 \u0627\u0644\u0623\u0648\u0627\u0645\u0631 \u0627\u0644\u0635\u0648\u062a\u064a\u0629 \u0634\u063a\u0627\u0644");
+                      startListen();
+                      try { ui.removeCallbacks(vcWatch); ui.postDelayed(vcWatch, 4000); } catch (Exception e) {}
+                  } catch (Exception e) { toast("\u0645\u0634 \u0639\u0627\u0631\u0641 \u0623\u0634\u063a\u0644 \u0648\u0636\u0639 \u0627\u0644\u0623\u0648\u0627\u0645\u0631"); }
+              }
+
+              void vcOff() { vcOff("\u063a\u064a\u0631 \u0645\u0639\u0631\u0648\u0641"); }
+
+              void vcOff(String why) {
+                  voiceCmd = false;
+                  looping = false;
+                  try { prefs().edit().putBoolean("vc", false).apply(); } catch (Exception e) {}
+                  vcFails = 0;
+                  try { if (sr != null) sr.stopListening(); } catch (Exception e) {}
+                  listeningNow = false;
+                  focusOff();
+                  paint(false);
+                  vcLog("mode OFF: " + why);
+                  try { toast("\u0625\u064a\u0642\u0627\u0641: " + why); } catch (Exception e) {}
+                  try { ui.removeCallbacks(vcWatch); } catch (Exception e) {}
+                  try { setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646"); } catch (Exception e) {}
+                  updateNotif();
+              }
+
+              void hardClose() { hardClose("\u063a\u064a\u0631 \u0645\u0639\u0631\u0648\u0641"); }
+
+              void hardClose(String why) {
+                  vcLog("hardClose: " + why);
+                  try { ui.removeCallbacks(vcWatch); } catch (Exception e) {}
+                  voiceCmd = false;
+                  looping = false;
+                  try { prefs().edit().putBoolean("vc", false).apply(); } catch (Exception e) {}
+                  vcFails = 0;
+                  try { if (sr != null) sr.stopListening(); } catch (Exception e) {}
+                  try { if (sr != null) sr.destroy(); } catch (Exception e) {}
+                  sr = null;
+                  listeningNow = false;
+                  focusOff();
+                  stopVoice();
+                  try { stopSelf(); } catch (Exception e) {}
+              }
+
+              void updateNotif() {
+                  try {
+                      Notification.Builder b;
+                      if (Build.VERSION.SDK_INT >= 26) b = new Notification.Builder(this, CH);
+                      else b = new Notification.Builder(this);
+                      b.setContentTitle("Arkan")
+                       .setContentText(voiceCmd ? "\u0628\u064a\u0633\u0645\u0639 \u0623\u0648\u0627\u0645\u0631\u0643" : "\u0627\u0644\u0645\u0633\u0627\u0639\u062f \u0627\u0644\u0635\u0648\u062a\u064a \u0634\u063a\u0627\u0644")
+                       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                       .setOngoing(true);
+                      if (voiceCmd) {
+                          Intent si = new Intent(this, BubbleService.class);
+                          si.setAction("arkan.VC_OFF");
+                          int fl = PendingIntent.FLAG_UPDATE_CURRENT;
+                          if (Build.VERSION.SDK_INT >= 23) fl |= PendingIntent.FLAG_IMMUTABLE;
+                          PendingIntent pi = PendingIntent.getService(this, 11, si, fl);
+                          b.addAction(new Notification.Action.Builder(android.R.drawable.ic_media_pause, "\u0625\u064a\u0642\u0627\u0641 \u0627\u0644\u0627\u0633\u062a\u0645\u0627\u0639", pi).build());
+                      }
+                      NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                      if (nm != null) nm.notify(7, b.build());
+                  } catch (Exception e) {}
+              }
+
+              String diagJson() {
+                  JSONObject o = new JSONObject();
+                  try {
+                      o.put("mode", voiceCmd ? "voice_cmd" : "normal");
+                      o.put("audioSource", srcName(voiceSrc));
+                      o.put("aec", android.media.audiofx.AcousticEchoCanceler.isAvailable());
+                      o.put("ns", android.media.audiofx.NoiseSuppressor.isAvailable());
+                      o.put("agc", android.media.audiofx.AutomaticGainControl.isAvailable());
+                      o.put("stt", SpeechRecognizer.isRecognitionAvailable(this));
+                      o.put("listening", listeningNow);
+                      o.put("looping", looping);
+                      o.put("audioFocusHeld", hasFocus);
+                      o.put("rmsMax", Math.round(vcRmsMax * 100) / 100.0);
+                      o.put("timing", "first=" + tFirstChunkMs + "ms total=" + tTotalMs + "ms steps=" + stepCount);
+                      if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                      if (am != null) {
+                          o.put("mediaVol", am.getStreamVolume(AudioManager.STREAM_MUSIC));
+                          o.put("mediaMax", am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                          o.put("muted", am.isStreamMute(AudioManager.STREAM_MUSIC));
+                      }
+                      org.json.JSONArray a = new org.json.JSONArray();
+                      synchronized (vcLogList) {
+                          int from = Math.max(0, vcLogList.size() - 15);
+                          for (int i = from; i < vcLogList.size(); i++) a.put(vcLogList.get(i));
+                      }
+                      o.put("log", a);
+                  } catch (Exception e) {}
+                  return o.toString();
+              }
+
+              @Override public int onStartCommand(Intent intent, int flags, int startId) {
+                  try {
+                      if (intent != null && "arkan.VC_OFF".equals(intent.getAction())) { vcOff("\u0627\u0644\u0625\u0634\u0639\u0627\u0631"); return START_NOT_STICKY; }
+                      if (intent != null && "arkan.REVIVE".equals(intent.getAction())) { if (!voiceCmd) vcOn(); return START_STICKY; }
+                      if (intent != null && "arkan.RUN".equals(intent.getAction())) {
+                          final String cmd = intent.getStringExtra("cmd");
+                          if (cmd != null && cmd.length() > 0) {
+                              rearmAll();
+                              if (!voiceCmd) vcOn();
+                              ui.postDelayed(new Runnable() { public void run() { try { ask(cmd); } catch (Exception e) {} } }, 1200);
+                          }
+                          return START_NOT_STICKY;
+                      }
+                  } catch (Exception e) {}
+                  try { if (!voiceCmd && prefs().getBoolean("vc", false)) vcOn(); } catch (Exception e) {}
+                  return START_STICKY;
               }
 
               void focusOn() {
