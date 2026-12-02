@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 35
-                  versionName "4.5"
+                  versionCode 36
+                  versionName "4.6"
               }
               signingConfigs {
                   debug {
@@ -192,9 +192,10 @@ jobs:
 
               static boolean scroll(boolean down) {
                   if (I == null) return false;
+                  if (swipe(down)) return true;
                   AccessibilityNodeInfo r = I.getRootInActiveWindow();
-                  if (r != null && scrollIn(r, down)) return true;
-                  return swipe(down);
+                  if (r != null) return scrollIn(r, down);
+                  return false;
               }
 
               static boolean swipe(boolean down) {
@@ -1425,6 +1426,15 @@ jobs:
                   } catch (Exception e) {}
               }
 
+              static String arNorm(String s) {
+                  if (s == null) return "";
+                  String n = s.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+                             .replace('ة', 'ه').replace('ى', 'ي')
+                             .replace("ال", " ");
+                  n = n.replaceAll("[\u064B-\u0652\u0640]", "");
+                  return n.replaceAll("\\s+", " ").trim();
+              }
+
               boolean tryLocal(String t) {
                   try {
                       String raw = t == null ? "" : t.trim();
@@ -1434,6 +1444,9 @@ jobs:
                       n = n.replaceAll("\\s+", " ").trim();
                       if (n.length() < 2) return false;
                       if (n.equals("\u0627\u0642\u0641\u0644") || n.startsWith("\u0627\u0642\u0641\u0644 ")) { exec(new JSONObject("{\"a\":\"close\"}")); return true; }
+                      String nn = arNorm(n);
+                      if (nn.contains("\u0627\u0648\u0627\u0645\u0631") && nn.contains("\u0635\u0648\u062a")) { vcOn(); return true; }
+                      if ((nn.contains("\u0648\u0642\u0641") || nn.contains("\u0642\u0641\u0644")) && nn.contains("\u0627\u0633\u062a\u0645\u0627\u0639")) { vcOff(); return true; }
                       if (n.contains("\u0648\u0636\u0639 \u0627\u0644\u0623\u0648\u0627\u0645\u0631") || n.contains("\u0627\u0648\u0627\u0645\u0631 \u0635\u0648\u062a\u064a\u0647") || n.contains("\u0623\u0648\u0627\u0645\u0631 \u0635\u0648\u062a\u064a\u0629") || n.contains("voice commands")) { vcOn(); return true; }
                       if (n.contains("\u0648\u0642\u0641 \u0627\u0644\u0627\u0633\u062a\u0645\u0627\u0639") || n.contains("\u0627\u0642\u0641\u0644 \u0627\u0644\u0627\u0633\u062a\u0645\u0627\u0639") || n.contains("\u0627\u0642\u0641\u0644 \u0648\u0636\u0639")) { vcOff(); return true; }
                       if (n.contains("\u0639\u0644\u064a \u0627\u0644\u0635\u0648\u062a") || n.contains("\u0627\u0631\u0641\u0639 \u0627\u0644\u0635\u0648\u062a") || n.contains("\u0632\u0648\u062f \u0627\u0644\u0635\u0648\u062a")) { volCmd("up"); return true; }
