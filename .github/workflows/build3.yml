@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 58
-                  versionName "6.9"
+                  versionCode 59
+                  versionName "7.0"
               }
               signingConfigs {
                   debug {
@@ -115,7 +115,7 @@ jobs:
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
               android:accessibilityEventTypes="typeAllMask"
               android:accessibilityFeedbackType="feedbackGeneric"
-              android:accessibilityFlags="flagDefault|flagReportViewIds"
+              android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
               android:canRetrieveWindowContent="true"
               android:canPerformGestures="true"
               android:notificationTimeout="100"
@@ -136,6 +136,7 @@ jobs:
           import android.os.Bundle;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
+          import android.view.accessibility.AccessibilityWindowInfo;
           import java.util.List;
 
           public class ArkanService extends AccessibilityService {
@@ -458,6 +459,57 @@ jobs:
                   Bundle b = new Bundle();
                   b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
                   return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+              }
+
+              static boolean imeActionOnly() {
+                  try {
+                      AccessibilityNodeInfo r = root();
+                      if (r == null) return false;
+                      AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                      if (f == null) f = findEditable(r);
+                      if (f == null) return false;
+                      return f.performAction(0x02000000);
+                  } catch (Exception e) { return false; }
+              }
+
+              static boolean pageSearchBtn() {
+                  try {
+                      AccessibilityNodeInfo r = root();
+                      return r != null && clickSearchBtn(r);
+                  } catch (Exception e) { return false; }
+              }
+
+              static boolean keyboardKey() {
+                  try {
+                      if (I == null) return false;
+                      List<AccessibilityWindowInfo> ws = I.getWindows();
+                      if (ws == null) return false;
+                      for (int w = 0; w < ws.size(); w++) {
+                          AccessibilityWindowInfo wi = ws.get(w);
+                          if (wi == null || wi.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                          AccessibilityNodeInfo kr = wi.getRoot();
+                          if (kr == null) continue;
+                          java.util.ArrayList<AccessibilityNodeInfo> q = new java.util.ArrayList<AccessibilityNodeInfo>();
+                          q.add(kr);
+                          int guard = 0;
+                          while (!q.isEmpty() && guard++ < 400) {
+                              AccessibilityNodeInfo n = q.remove(0);
+                              if (n == null) continue;
+                              CharSequence t = n.getText();
+                              CharSequence d = n.getContentDescription();
+                              String s = ((t == null ? "" : t.toString()) + "|" + (d == null ? "" : d.toString())).toLowerCase();
+                              boolean key = s.contains("\u0628\u062d\u062b") || s.contains("search") || s.contains("enter") || s.contains("go|") || s.endsWith("|go");
+                              if (key) {
+                                  AccessibilityNodeInfo c = n;
+                                  int up = 0;
+                                  while (c != null && !c.isClickable() && up++ < 3) c = c.getParent();
+                                  if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                              }
+                              for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo ch = n.getChild(i); if (ch != null) q.add(ch); }
+                          }
+                      }
+                  } catch (Exception e) {}
+                  return false;
               }
 
               static boolean imeEnter() {
@@ -1383,7 +1435,7 @@ jobs:
                                   if (t == null || t.trim().length() == 0) { toast("مسمعتش حاجة"); return; }
                                   if (voiceCmd) {
                                       if (!vcAccept(t)) { vcLog("skip: " + t); if (looping) maybeRestart(); return; }
-                                      vcLog("cmd: " + t);
+                                      vcLog("cmd: " + t + " stt=" + (System.currentTimeMillis() - listenStart) + "ms");
                                       lastCmd = t;
                                       vcFails = 0;
                                   }
@@ -2283,10 +2335,20 @@ jobs:
                           return res(a, true, "waited " + ms, null);
                       }
                       if (a.equals("enter")) {
-                          boolean ok = ArkanService.imeEnter();
-                          if (ok) return res(a, true, "pkg=" + ArkanService.pkg(), null);
-                          if (ArkanService.waitSig(sigBefore, 1200)) return res(a, true, "results_after_type", null);
-                          return res(a, false, "pkg=" + ArkanService.pkg(), "ENTER_FAILED");
+                          StringBuilder tr = new StringBuilder();
+                          long t0 = System.currentTimeMillis();
+                          boolean r1 = ArkanService.imeActionOnly();
+                          tr.append("ime=").append(r1);
+                          if (r1 && ArkanService.waitSig(sigBefore, 1600)) { vcLog("enter ok via ime " + (System.currentTimeMillis() - t0) + "ms"); return res(a, true, "via_ime", null); }
+                          if (ArkanService.waitSig(sigBefore, 200)) return res(a, true, "results_after_type", null);
+                          boolean r2 = ArkanService.keyboardKey();
+                          tr.append(" kb=").append(r2);
+                          if (r2 && ArkanService.waitSig(sigBefore, 1800)) { vcLog("enter ok via keyboard key " + (System.currentTimeMillis() - t0) + "ms"); return res(a, true, "via_keyboard_key", null); }
+                          boolean r3 = ArkanService.pageSearchBtn();
+                          tr.append(" btn=").append(r3);
+                          if (r3 && ArkanService.waitSig(sigBefore, 1800)) { vcLog("enter ok via page button " + (System.currentTimeMillis() - t0) + "ms"); return res(a, true, "via_page_button", null); }
+                          vcLog("enter failed " + tr + " " + (System.currentTimeMillis() - t0) + "ms");
+                          return res(a, false, tr.toString() + " pkg=" + ArkanService.pkg(), "ENTER_NO_EFFECT");
                       }
                       if (a.equals("vol")) {
                           if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
