@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 42
-                  versionName "5.2"
+                  versionCode 43
+                  versionName "5.3"
               }
               signingConfigs {
                   debug {
@@ -426,6 +426,40 @@ jobs:
                   Bundle b = new Bundle();
                   b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
                   return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+              }
+
+              static boolean imeEnter() {
+                  try {
+                      AccessibilityNodeInfo r = root();
+                      if (r == null) return false;
+                      AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                      if (f == null) f = findEditable(r);
+                      if (f != null) {
+                          try { if (f.performAction(0x02000000)) return true; } catch (Exception e) {}
+                      }
+                      return clickSearchBtn(r);
+                  } catch (Exception e) { return false; }
+              }
+
+              static boolean clickSearchBtn(AccessibilityNodeInfo r) {
+                  try {
+                      java.util.ArrayList<AccessibilityNodeInfo> q = new java.util.ArrayList<AccessibilityNodeInfo>();
+                      q.add(r);
+                      int guard = 0;
+                      while (!q.isEmpty() && guard++ < 500) {
+                          AccessibilityNodeInfo n = q.remove(0);
+                          if (n == null) continue;
+                          CharSequence t = n.getText();
+                          CharSequence d = n.getContentDescription();
+                          String s = (t == null ? "" : t.toString()) + "|" + (d == null ? "" : d.toString());
+                          boolean label = s.contains("\u0628\u062d\u062b") || s.toLowerCase().contains("search");
+                          if (label && n.isClickable() && !n.isEditable()) {
+                              if (n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                          }
+                          for (int i = 0; i < n.getChildCount(); i++) { AccessibilityNodeInfo c = n.getChild(i); if (c != null) q.add(c); }
+                      }
+                  } catch (Exception e) {}
+                  return false;
               }
           }
           EOF
@@ -1074,7 +1108,7 @@ jobs:
                               if (e.getAction() == MotionEvent.ACTION_UP) {
                                   long dt = System.currentTimeMillis() - t0;
                                   if (pendingCmd != null) { takePending(); return true; }
-                                  if (dt > 700) { vcOff(); return true; }
+                                  if (dt > 700) { hardClose(); return true; }
                                   if (voiceCmd) { return true; }
                                   toggleLoop();
                                   return true;
@@ -1346,9 +1380,10 @@ jobs:
                           if (myGen == turnGen) {
                               busy = false;
                               try { curConn = null; } catch (Exception e) {}
-                              boolean cont = hadCmd && depth < 2;
+                              boolean cont = hadCmd && depth < 5;
                               if (cont) {
                                   String scr = "";
+                                  try { Thread.sleep(700); } catch (Exception e) {}
                                   try { scr = ArkanService.read(); } catch (Exception e) {}
                                   if (scr.length() > 1800) scr = scr.substring(0, 1800);
                                   ask0("[\u0646\u062a\u0627\u0626\u062c \u0627\u0644\u062c\u0647\u0627\u0632]\n" + stepLog + (failLine.length() > 0 ? "\n[\u0641\u0634\u0644] \u0643\u0644 \u0627\u0644\u0645\u062d\u0627\u0648\u0644\u0627\u062a \u0641\u0634\u0644\u062a. " + failLine + "\n\u0642\u0648\u0644 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0627\u0644\u0633\u0628\u0628 \u062f\u0647 \u0628\u062c\u0645\u0644\u0629 \u0648\u0627\u062d\u062f\u0629 \u0648\u0645\u062a\u0642\u0648\u0644\u0634 \u0625\u0646 \u0627\u0644\u0645\u0647\u0645\u0629 \u0646\u062c\u062d\u062a\u060c \u0648\u0628\u0644\u0627\u0634 \u0623\u0648\u0627\u0645\u0631 \u062a\u0627\u0646\u064a\u0629." : "") + "\n[\u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629]\n" + scr + "\n\u0643\u0645\u0651\u0644 \u0627\u0644\u0645\u0647\u0645\u0629. \u0644\u0648 \u062e\u0644\u0635\u062a \u0642\u0648\u0644 \u062e\u0644\u0635 \u0648\u0628\u0644\u0627\u0634 \u0623\u0648\u0627\u0645\u0631.", depth + 1);
@@ -1574,7 +1609,7 @@ jobs:
               }
 
               static final java.util.HashSet<String> RISKY = new java.util.HashSet<String>(
-                      java.util.Arrays.asList("sms", "whatsapp", "url", "dial"));
+                      java.util.Arrays.asList("sms", "whatsapp", "url", "dial", "exit"));
 
               String describe(JSONObject c) {
                   String a = c.optString("a");
@@ -1584,6 +1619,7 @@ jobs:
                   if (a.equals("click")) return "\u064a\u062f\u0648\u0633 \u0639\u0644\u0649: " + c.optString("v");
                   if (a.equals("url")) return "\u064a\u0641\u062a\u062d \u0631\u0627\u0628\u0637: " + c.optString("v");
                   if (a.equals("dial")) return "\u064a\u062a\u0635\u0644 \u0628\u0640 " + c.optString("v");
+                  if (a.equals("exit")) return "\u064a\u0642\u0641\u0644 \u0623\u0631\u0643\u0627\u0646";
                   return a;
               }
 
@@ -1876,10 +1912,24 @@ jobs:
                           return res(a, false, "pkg=" + ArkanService.pkg(), "SCROLL_NO_EFFECT");
                       }
                       if (a.equals("close")) {
-                          looping = false;
-                          try { if (sr != null) sr.stopListening(); } catch (Exception e) {}
-                          stopVoice(); focusOff(); stopSelf();
+                          boolean ok = ArkanService.act(AccessibilityService.GLOBAL_ACTION_BACK);
+                          return res(a, ok, "pkg=" + ArkanService.pkg(), ok ? null : "BACK_FAILED");
+                      }
+                      if (a.equals("exit")) {
+                          hardClose();
                           return res(a, true, "closed", null);
+                      }
+                      if (a.equals("wait")) {
+                          int ms = 800;
+                          try { ms = Integer.parseInt(c.optString("v")); } catch (Exception e) {}
+                          if (ms < 100) ms = 100;
+                          if (ms > 3000) ms = 3000;
+                          try { Thread.sleep(ms); } catch (Exception e) {}
+                          return res(a, true, "waited " + ms, null);
+                      }
+                      if (a.equals("enter")) {
+                          boolean ok = ArkanService.imeEnter();
+                          return res(a, ok, "pkg=" + ArkanService.pkg(), ok ? null : "ENTER_FAILED");
                       }
                       if (a.equals("vol")) {
                           if (am == null) am = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -2169,8 +2219,21 @@ jobs:
                   focusOff();
                   paint(false);
                   vcLog("mode OFF");
-                  try { setBubbleText("\u25c6"); } catch (Exception e) {}
+                  try { setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646"); } catch (Exception e) {}
                   updateNotif();
+              }
+
+              void hardClose() {
+                  vcLog("hardClose");
+                  voiceCmd = false;
+                  looping = false;
+                  vcFails = 0;
+                  try { if (sr != null) sr.stopListening(); } catch (Exception e) {}
+                  try { if (sr != null) sr.destroy(); } catch (Exception e) {}
+                  sr = null;
+                  listeningNow = false;
+                  focusOff();
+                  stopVoice();
                   try { stopSelf(); } catch (Exception e) {}
               }
 
