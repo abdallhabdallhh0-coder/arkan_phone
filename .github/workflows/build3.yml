@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 55
-                  versionName "6.6"
+                  versionCode 56
+                  versionName "6.7"
               }
               signingConfigs {
                   debug {
@@ -1995,11 +1995,25 @@ jobs:
               }
 
               void copyReport(String msg) {
+                  final String rep = buildReport();
                   try {
                       android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-                      cm.setPrimaryClip(android.content.ClipData.newPlainText("arkan", buildReport()));
+                      cm.setPrimaryClip(android.content.ClipData.newPlainText("arkan", rep));
                       toast(msg);
                   } catch (Exception e) { toast("\u0645\u0634 \u0642\u0627\u062f\u0631 \u0623\u0646\u0633\u062e"); }
+                  postDebug(rep);
+              }
+
+              void postDebug(final String report) {
+                  new Thread(new Runnable() { public void run() {
+                      try {
+                          JSONObject o = new JSONObject();
+                          o.put("from", "phone");
+                          o.put("cmd", lastCmd);
+                          o.put("report", report);
+                          http("POST", "/api/debug", o.toString());
+                      } catch (Exception e) {}
+                  } }).start();
               }
 
               String failText(String code) {
