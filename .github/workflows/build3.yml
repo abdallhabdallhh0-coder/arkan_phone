@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 33
-                  versionName "4.3"
+                  versionCode 34
+                  versionName "4.4"
               }
               signingConfigs {
                   debug {
@@ -285,6 +285,104 @@ jobs:
 
               static boolean isForeground(String part) {
                   return part != null && part.length() > 0 && pkg().contains(part);
+              }
+
+              /* ---------- element finding + alternative actions ---------- */
+
+              static AccessibilityNodeInfo root() {
+                  try { return I == null ? null : I.getRootInActiveWindow(); } catch (Exception e) { return null; }
+              }
+
+              static AccessibilityNodeInfo findIn(AccessibilityNodeInfo n, String q, boolean byDesc) {
+                  if (n == null || q == null || q.length() == 0) return null;
+                  CharSequence t = byDesc ? n.getContentDescription() : n.getText();
+                  if (t == null || t.length() == 0) t = n.getContentDescription();
+                  if (t != null && t.toString().toLowerCase().contains(q.toLowerCase())) return n;
+                  for (int i = 0; i < n.getChildCount(); i++) {
+                      AccessibilityNodeInfo f = findIn(n.getChild(i), q, byDesc);
+                      if (f != null) return f;
+                  }
+                  return null;
+              }
+
+              static boolean clickNode(AccessibilityNodeInfo n) {
+                  AccessibilityNodeInfo p = n;
+                  int guard = 0;
+                  while (p != null && !p.isClickable() && guard++ < 8) p = p.getParent();
+                  if (p == null) return false;
+                  return p.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+              }
+
+              static boolean clickDesc(String d) {
+                  AccessibilityNodeInfo n = findIn(root(), d, true);
+                  return n != null && clickNode(n);
+              }
+
+              static boolean tap(int x, int y) {
+                  try {
+                      if (I == null || android.os.Build.VERSION.SDK_INT < 24) return false;
+                      android.accessibilityservice.GestureDescription.Builder b = new android.accessibilityservice.GestureDescription.Builder();
+                      android.graphics.Path p = new android.graphics.Path();
+                      p.moveTo(x, y);
+                      b.addStroke(new android.accessibilityservice.GestureDescription.StrokeDescription(p, 0, 90));
+                      return I.dispatchGesture(b.build(), null, null);
+                  } catch (Exception e) { return false; }
+              }
+
+              static String boundsOf(String q) {
+                  AccessibilityNodeInfo n = findIn(root(), q, false);
+                  if (n == null) return "";
+                  android.graphics.Rect r = new android.graphics.Rect();
+                  n.getBoundsInScreen(r);
+                  if (r.width() <= 0 || r.height() <= 0) return "";
+                  return r.left + "," + r.top + "," + r.right + "," + r.bottom;
+              }
+
+              static boolean clickCenter(String q) {
+                  AccessibilityNodeInfo n = findIn(root(), q, false);
+                  if (n == null) return false;
+                  android.graphics.Rect r = new android.graphics.Rect();
+                  n.getBoundsInScreen(r);
+                  if (r.width() <= 0 || r.height() <= 0) return false;
+                  return tap(r.centerX(), r.centerY());
+              }
+
+              static boolean waitElement(String q, boolean byDesc, long ms) {
+                  long end = System.currentTimeMillis() + ms;
+                  while (System.currentTimeMillis() < end) {
+                      if (findIn(root(), q, byDesc) != null) return true;
+                      try { Thread.sleep(200); } catch (Exception e) {}
+                  }
+                  return false;
+              }
+
+              static AccessibilityNodeInfo findEditable(AccessibilityNodeInfo n) {
+                  if (n == null) return null;
+                  if (n.isEditable()) return n;
+                  for (int i = 0; i < n.getChildCount(); i++) {
+                      AccessibilityNodeInfo f = findEditable(n.getChild(i));
+                      if (f != null) return f;
+                  }
+                  return null;
+              }
+
+              static boolean typeInto(String text) {
+                  AccessibilityNodeInfo r = root();
+                  if (r == null) return false;
+                  AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (f == null) {
+                      f = findEditable(r);
+                      if (f == null) return false;
+                      clickNode(f);
+                      try { Thread.sleep(300); } catch (Exception e) {}
+                      r = root();
+                      f = r == null ? null : r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                      if (f == null) f = r == null ? null : findEditable(r);
+                      if (f == null) return false;
+                  }
+                  Bundle b = new Bundle();
+                  b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                  return f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
               }
           }
           EOF
@@ -1070,7 +1168,7 @@ jobs:
               void ask0(final String text, final int depth) {
                   busy = true;
                   hadCmd = false;
-                  if (depth == 0) stepLog = "";
+                  if (depth == 0) { stepLog = ""; loopSeen.clear(); hardFail = false; }
                   cancelled = false;
                   final int myGen = ++turnGen;
                   firstTurnChunk = true;
@@ -1147,7 +1245,7 @@ jobs:
                                   String scr = "";
                                   try { scr = ArkanService.read(); } catch (Exception e) {}
                                   if (scr.length() > 1800) scr = scr.substring(0, 1800);
-                                  ask0("[\u0646\u062a\u0627\u0626\u062c \u0627\u0644\u062c\u0647\u0627\u0632]\n" + stepLog + "\n[\u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629]\n" + scr + "\n\u0643\u0645\u0651\u0644 \u0627\u0644\u0645\u0647\u0645\u0629. \u0644\u0648 \u062e\u0644\u0635\u062a \u0642\u0648\u0644 \u062e\u0644\u0635 \u0648\u0628\u0644\u0627\u0634 \u0623\u0648\u0627\u0645\u0631.", depth + 1);
+                                  ask0("[\u0646\u062a\u0627\u0626\u062c \u0627\u0644\u062c\u0647\u0627\u0632]\n" + stepLog + (failLine.length() > 0 ? "\n[\u0641\u0634\u0644] \u0643\u0644 \u0627\u0644\u0645\u062d\u0627\u0648\u0644\u0627\u062a \u0641\u0634\u0644\u062a. " + failLine + "\n\u0642\u0648\u0644 \u0644\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u0627\u0644\u0633\u0628\u0628 \u062f\u0647 \u0628\u062c\u0645\u0644\u0629 \u0648\u0627\u062d\u062f\u0629 \u0648\u0645\u062a\u0642\u0648\u0644\u0634 \u0625\u0646 \u0627\u0644\u0645\u0647\u0645\u0629 \u0646\u062c\u062d\u062a\u060c \u0648\u0628\u0644\u0627\u0634 \u0623\u0648\u0627\u0645\u0631 \u062a\u0627\u0646\u064a\u0629." : "") + "\n[\u0627\u0644\u0634\u0627\u0634\u0629 \u0627\u0644\u062d\u0627\u0644\u064a\u0629]\n" + scr + "\n\u0643\u0645\u0651\u0644 \u0627\u0644\u0645\u0647\u0645\u0629. \u0644\u0648 \u062e\u0644\u0635\u062a \u0642\u0648\u0644 \u062e\u0644\u0635 \u0648\u0628\u0644\u0627\u0634 \u0623\u0648\u0627\u0645\u0631.", depth + 1);
                               } else if (looping) maybeRestart();
                           } else {
                               try { curConn = null; } catch (Exception e) {}
@@ -1196,7 +1294,7 @@ jobs:
                       while (m.find() && n < 12) {
                           try { run(new JSONObject(m.group(1))); hadCmd = true; n++; } catch (Exception e) {}
                           pos = m.end();
-                          if (pendingCmd != null) break;
+                          if (pendingCmd != null || hardFail) break;
                           try { Thread.sleep(150); } catch (Exception e) {}
                       }
                   } catch (Exception e) {}
@@ -1350,7 +1448,7 @@ jobs:
               void run(JSONObject c) {
                   String a = c.optString("a");
                   if (a.length() == 0) return;
-                  if (!RISKY.contains(a)) { noteResult(exec(c)); return; }
+                  if (!RISKY.contains(a)) { execWithRecovery(c); return; }
                   pendingCmd = c;
                   pendingAt = System.currentTimeMillis();
                   pendingDesc = describe(c);
@@ -1374,7 +1472,7 @@ jobs:
                   setBubbleText("\u25c6 \u0623\u0631\u0643\u0627\u0646");
                   if (c == null) return;
                   if (System.currentTimeMillis() - at > 12000) { toast("\u0627\u062a\u0644\u063a\u0649"); return; }
-                  new Thread(new Runnable() { public void run() { try { noteResult(exec(c)); } catch (Exception e) {} } }).start();
+                  new Thread(new Runnable() { public void run() { try { execWithRecovery(c); } catch (Exception e) {} } }).start();
               }
 
               JSONObject res(String a, boolean ok, String evidence, String error) {
@@ -1414,6 +1512,136 @@ jobs:
                       stepLog += line + "\n";
                       if (!ok && er.length() > 0) toast(er);
                   } catch (Exception e) {}
+              }
+
+              java.util.HashMap<String,Integer> loopSeen = new java.util.HashMap<String,Integer>();
+              volatile String failLine = "";
+              volatile boolean hardFail = false;
+
+              String failReason(String code) {
+                  String c = code == null ? "" : code;
+                  if (c.equals("ELEMENT_NOT_FOUND")) return "@A1";
+                  if (c.equals("CLICK_NO_EFFECT")) return "@A2";
+                  if (c.equals("NO_FOCUSED_FIELD")) return "@A3";
+                  if (c.equals("TYPE_FAILED") || c.equals("TEXT_NOT_VISIBLE")) return "@A4";
+                  if (c.equals("SCROLL_NO_EFFECT") || c.equals("SCROLL_FAILED")) return "@A5";
+                  if (c.equals("ACTIVE_PKG_MISMATCH")) return "@A6";
+                  if (c.equals("APP_NOT_FOUND")) return "@A7";
+                  if (c.equals("APP_NOT_FOREGROUND")) return "@A8";
+                  if (c.equals("SERVICE_OFF")) return "@A9";
+                  if (c.equals("NO_HANDLER")) return "@A10";
+                  if (c.equals("SCREEN_UNCHANGED")) return "@A11";
+                  if (c.equals("LOOP_BLOCKED")) return "@A12";
+                  return "@A13";
+              }
+
+              static final String[][] FAIL_TXT = {
+                  {"@A1", "\u0645\u0634 \u0644\u0627\u0642\u064a \u0627\u0644\u0639\u0646\u0635\u0631 \u062f\u0647 \u0639\u0644\u0649 \u0627\u0644\u0634\u0627\u0634\u0629"}, {"@A2", "\u062f\u0648\u0633\u062a \u0639\u0644\u0649 \u0627\u0644\u0639\u0646\u0635\u0631 \u0628\u0633 \u0645\u0641\u064a\u0634 \u062d\u0627\u062c\u0629 \u062d\u0635\u0644\u062a"}, {"@A3", "\u0645\u0641\u064a\u0634 \u062e\u0627\u0646\u0629 \u0643\u062a\u0627\u0628\u0629 \u0645\u062a\u062d\u062f\u062f\u0629"}, {"@A4", "\u0627\u0644\u0643\u062a\u0627\u0628\u0629 \u0645\u0634 \u0648\u0635\u0644\u062a \u0644\u0644\u062e\u0627\u0646\u0629"},
+                  {"@A5", "\u0627\u0644\u0634\u0627\u0634\u0629 \u0645\u0634 \u0628\u062a\u062a\u062d\u0631\u0643"}, {"@A6", "\u0627\u0644\u062a\u0637\u0628\u064a\u0642 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0645\u0634 \u0645\u0641\u062a\u0648\u062d"}, {"@A7", "\u0627\u0644\u062a\u0637\u0628\u064a\u0642 \u0645\u0634 \u0645\u062a\u0633\u0637\u0628 \u0639\u0644\u0649 \u0627\u0644\u0645\u0648\u0628\u0627\u064a\u0644"}, {"@A8", "\u0627\u0644\u062a\u0637\u0628\u064a\u0642 \u0645\u0634 \u0631\u0627\u0636\u064a \u064a\u0641\u062a\u062d"},
+                  {"@A9", "\u062e\u062f\u0645\u0629 \u0627\u0644\u062a\u062d\u0643\u0645 \u0645\u0642\u0641\u0648\u0644\u0629"}, {"@A10", "\u0645\u0641\u064a\u0634 \u062a\u0637\u0628\u064a\u0642 \u0628\u064a\u0641\u062a\u062d \u0627\u0644\u062d\u0627\u062c\u0629 \u062f\u064a"}, {"@A11", "\u0645\u0641\u064a\u0634 \u0623\u064a \u062a\u063a\u064a\u064a\u0631 \u062d\u0635\u0644 \u0639\u0644\u0649 \u0627\u0644\u0634\u0627\u0634\u0629"}, {"@A12", "\u0628\u062d\u0627\u0648\u0644 \u0623\u0639\u0645\u0644 \u0646\u0641\u0633 \u0627\u0644\u062d\u0627\u062c\u0629 \u0648\u0628\u0646\u0641\u0633 \u0627\u0644\u0646\u062a\u064a\u062c\u0629"},
+                  {"@A13", "\u0627\u0644\u0623\u0645\u0631 \u0641\u0634\u0644"}
+              };
+
+              String failText(String code) {
+                  String k = failReason(code);
+                  for (int i = 0; i < FAIL_TXT.length; i++) if (FAIL_TXT[i][0].equals(k)) return FAIL_TXT[i][1];
+                  return FAIL_TXT[FAIL_TXT.length - 1][1];
+              }
+
+              boolean retryable(String a, String err) {
+                  if (err == null || err.length() == 0) return false;
+                  if (RISKY.contains(a)) return false;
+                  if (err.equals("SERVICE_OFF") || err.equals("NO_HANDLER") || err.equals("NO_AUDIO")) return false;
+                  if (err.equals("UNKNOWN_ACTION") || err.equals("APP_NOT_FOUND") || err.equals("LOOP_BLOCKED")) return false;
+                  if (err.equals("ACTIVE_PKG_MISMATCH")) return false;
+                  return true;
+              }
+
+              JSONObject alt(String a, boolean ok, String ev, String err, String sigBefore) {
+                  if (!ok) return res(a, false, "", err);
+                  if (ArkanService.waitSig(sigBefore, 1800)) return res(a, true, ev, null);
+                  return res(a, false, "pkg=" + ArkanService.pkg(), err);
+              }
+
+              JSONObject recover(JSONObject c, int step, String err) {
+                  String a = c.optString("a");
+                  String v = c.optString("v");
+                  String sb = ArkanService.sig();
+                  try {
+                      if (a.equals("click")) {
+                          if (step == 1) {
+                              if (err.equals("ELEMENT_NOT_FOUND")) {
+                                  if (ArkanService.waitElement(v, false, 2500)) return alt(a, ArkanService.click(v), "text_after_wait", "ELEMENT_NOT_FOUND", sb);
+                                  return alt(a, ArkanService.clickDesc(v), "by_desc", "ELEMENT_NOT_FOUND", sb);
+                              }
+                              return alt(a, ArkanService.clickDesc(v), "by_desc", err, sb);
+                          }
+                          String b = ArkanService.boundsOf(v);
+                          if (b.length() == 0) return res(a, false, "", "ELEMENT_NOT_FOUND");
+                          return alt(a, ArkanService.clickCenter(v), "by_bounds=" + b, "CLICK_NO_EFFECT", sb);
+                      }
+                      if (a.equals("type")) {
+                          if (step == 1) return alt(a, ArkanService.typeInto(v), "type_into", err, sb);
+                          boolean ok = ArkanService.typeInto(v);
+                          try { Thread.sleep(300); } catch (Exception e) {}
+                          if (ok && ArkanService.waitFocusText(v, 1500)) return res(a, true, "text_in_field", null);
+                          return res(a, false, "pkg=" + ArkanService.pkg(), "TEXT_NOT_VISIBLE");
+                      }
+                      if (a.equals("scroll")) {
+                          boolean down = !"up".equals(v);
+                          return alt(a, ArkanService.swipe(down), "swipe" + step, err, sb);
+                      }
+                      if (a.equals("open_app")) {
+                          String target = firstPkg(appKey(v));
+                          boolean ok = openApp(v) && ArkanService.waitPkg(target, 5000);
+                          return res(a, ok, "pkg=" + ArkanService.pkg(), ok ? null : "APP_NOT_FOREGROUND");
+                      }
+                      if (step == 1) {
+                          if (ArkanService.waitSig(sb, 2000)) return res(a, true, "appeared_late", null);
+                      }
+                      return res(a, false, "", err);
+                  } catch (Exception e) { return res(a, false, "", err); }
+              }
+
+              JSONObject execWithRecovery(JSONObject c) {
+                  String a = c.optString("a");
+                  String v = c.optString("v");
+                  if (loopSeen.size() > 80) loopSeen.clear();
+                  String guard = a + "|" + v + "|" + ArkanService.sig();
+                  Integer cnt = loopSeen.get(guard);
+                  if (cnt != null && cnt.intValue() >= 2) {
+                      JSONObject r0 = res(a, false, "", "LOOP_BLOCKED");
+                      noteResult(r0);
+                      failLine = failText("LOOP_BLOCKED");
+                      hardFail = true;
+                      toast(failLine);
+                      return r0;
+                  }
+                  JSONObject r = exec(c);
+                  noteResult(r);
+                  if (r.optBoolean("ok")) { loopSeen.put(guard, Integer.valueOf(0)); return r; }
+                  String err = r.optString("error");
+                  int tries = 0;
+                  for (int i = 1; i <= 2 && retryable(a, err); i++) {
+                      try { Thread.sleep(450L * i); } catch (Exception e) {}
+                      JSONObject r2 = recover(c, i, err);
+                      tries++;
+                      stepLog += "- " + a + " try" + (i + 1) + ": " + (r2.optBoolean("ok") ? "OK" : "FAIL")
+                              + (r2.optString("evidence").length() > 0 ? " " + r2.optString("evidence") : "")
+                              + (r2.optString("error").length() > 0 ? " " + r2.optString("error") : "") + "\n";
+                      if (r2.optBoolean("ok")) { loopSeen.put(guard, Integer.valueOf(0)); return r2; }
+                      String e2 = r2.optString("error");
+                      if (e2.length() > 0) err = e2;
+                      r = r2;
+                  }
+                  if (cnt == null) loopSeen.put(guard, Integer.valueOf(1));
+                  else loopSeen.put(guard, Integer.valueOf(cnt.intValue() + 1));
+                  if (tries > 0) {
+                      failLine = failText(err);
+                      hardFail = true;
+                      toast(failLine);
+                  }
+                  return r;
               }
 
               JSONObject exec(JSONObject c) {
