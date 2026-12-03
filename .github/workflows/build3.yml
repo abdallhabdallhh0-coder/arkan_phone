@@ -46,8 +46,8 @@ jobs:
                   applicationId "com.arkan.phone"
                   minSdk 24
                   targetSdk 34
-                  versionCode 60
-                  versionName "7.1"
+                  versionCode 61
+                  versionName "7.2"
               }
               signingConfigs {
                   debug {
@@ -2152,7 +2152,7 @@ jobs:
                       }
                       if (a.equals("open_app")) {
                           String target = firstPkg(appKey(v));
-                          boolean ok = openApp(v) && ArkanService.waitPkg(target, 5000);
+                          boolean ok = openApp(v) && (target == null || target.length() == 0 || ArkanService.waitPkg(target, 5000) || ArkanService.pkg().length() == 0);
                           return res(a, ok, "pkg=" + ArkanService.pkg(), ok ? null : "APP_NOT_FOREGROUND");
                       }
                       if (step == 1) {
